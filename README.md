@@ -113,13 +113,14 @@ display's side in the **protocol sidebar**: a docked column like a Chrome side p
 | `SIGNET_AUTH_FILE` | `~/.config/signet/authorized.json` | trusted display keys |
 | `SIGNET_URL` | `http://127.0.0.1:7788` | server the CLI talks to |
 | `HOST` / `PORT` | `127.0.0.1` / `7788` | server bind |
+| `SIGNET_PUBLIC_URL` | `http://HOST:PORT` | the URL printed in links; set it to the https tailnet URL when behind `tailscale serve` |
 | `SIGNET_PAIR_TTL_MS` | `120000` | how long a new display has to be confirmed |
 | `SIGNET_TRACE` | off | `1` prints the handshake and channel messages |
 | `SIGNET_GH_API` / `SIGNET_POLL_MS` | GitHub / `2000` | GitHub API base, poll interval |
 
 ## Notes
 
-- Bind `127.0.0.1` or a tailnet address (`HOST=<tailscale-ip>`). Do not bind a public address: the room token plus signatures are the only gates.
+- Bind `127.0.0.1`. To reach it from a phone use the tailnet over **https**: browsers allow WebCrypto (our signing) only on https or localhost, so a plain `http://100.x.x.x` page cannot sign. `tailscale serve --bg --https=7788 http://127.0.0.1:7788` and `SIGNET_PUBLIC_URL=https://<host>.<tailnet>.ts.net:7788 maw signet start`. Undo with `tailscale serve --https=7788 off`. Do not bind a public address: the room token plus signatures are the only gates.
 - No TURN: the display and agent must reach each other directly (same LAN or tailnet). Add `iceServers` in `server.mjs` and `display.html` for STUN/TURN.
 - The page loads React, Tailwind and Lucide from CDNs (no build step). Pin or vendor them for offline use.
 - WebCrypto Ed25519 needs Chrome 137+, Safari 17+ or Firefox 129+.

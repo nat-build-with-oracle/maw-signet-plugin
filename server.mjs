@@ -26,7 +26,7 @@ const MAX_CHAT = 4000, MAX_INBOX = 100 // chat text and unread messages are capp
 
 /** rooms: id -> { token, expires, used, pc, dc, pending: Map<id,{resolve,reject,chunks,total}>, log: [] } */
 const rooms = new Map()
-const origin = () => `http://${HOST}:${PORT}`
+const origin = () => (process.env.SIGNET_PUBLIC_URL || `http://${HOST}:${PORT}`).replace(/\/$/, '') // behind `tailscale serve` set this to the https tailnet URL: browsers allow WebCrypto only on https or localhost
 const log = (...a) => console.error(new Date().toISOString().slice(11, 19), ...a)
 
 async function newRoom({ pair = false, transport = 'http', repo } = {}) {

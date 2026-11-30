@@ -1,0 +1,17 @@
+{
+  "name": "display",
+  "version": "0.1.0",
+  "entry": "./src/index.ts",
+  "sdk": "^1.0.0",
+  "target": "js",
+  "description": "Let an AI agent read and control a web page over a WebRTC DataChannel. `maw display start` runs the local server; the other subcommands call its MCP tools from any shell.",
+  "cli": {
+    "command": "display",
+    "help": "maw display start [--host H] [--port P] | open | list | state | snapshot | image [--out F] | act <action> [json] | tools | call <tool> '<json>' | test"
+  },
+  "capabilities": ["net:fetch", "proc:exec:node", "proc:exec:npm"],
+  "weight": 0,
+  "tier": "extra",
+  "license": "MIT",
+  "schemaVersion": 1
+}

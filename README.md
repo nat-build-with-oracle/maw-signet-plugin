@@ -1,4 +1,45 @@
-# webrtc-mcp-poc
+# maw-display-plugin
+
+`maw display`: an AI agent reads and controls a web page over a WebRTC DataChannel, through MCP tools.
+One process, one dependency (`werift`), no cloud account, no database.
+
+## Install
+
+```
+maw plugin install nat-build-with-oracle/webrtc-mcp-poc
+maw display --help
+```
+
+Update: `maw plugin update display`
+
+## Quick start
+
+```bash
+maw display start                      # prints the MCP endpoint and a one-time display URL
+# open that URL in any browser tab: the bar turns green ("agent connected")
+maw display state                      # page state + the actions the page declares
+maw display act increment
+maw display act setTheme '{"theme":"night"}'
+maw display image --out frame.jpg
+```
+
+Use it from an MCP client too: `claude mcp add --transport http display http://127.0.0.1:7788/mcp`.
+
+| Command | What it does |
+|---|---|
+| `start [--host H] [--port P]` | run the server |
+| `open` / `list` | new one-time room URL / rooms and connection state |
+| `state` / `snapshot` / `image` | read the page: JSON state, ref tree, one JPEG frame |
+| `act <action> [json]` | run a page-declared action (no eval, no raw clicks) |
+| `tools` / `call <tool> '<json>'` | list or raw-call any MCP tool |
+| `test` | end-to-end check, no browser |
+
+## Configuration
+
+| Env | Default | Meaning |
+|---|---|---|
+| `DISPLAY_MCP_URL` | `http://127.0.0.1:7788` | server the CLI talks to |
+| `HOST` / `PORT` | `127.0.0.1` / `7788` | server bind (`start --host/--port` sets them) |
 
 An AI agent reads and controls a web page over a WebRTC DataChannel, through MCP tools.
 One process, one dependency (`werift`), no cloud account, no database.
@@ -7,19 +48,6 @@ One process, one dependency (`werift`), no cloud account, no database.
 agent (Claude Code) --MCP over HTTP--> poc.mjs --WebRTC DataChannel (P2P, DTLS)--> display page (any browser tab)
                                          |  also serves the page and the one-shot signaling POST
 ```
-
-## Quick start
-
-```bash
-npm install
-npm start          # prints the MCP endpoint and a one-time display URL
-claude mcp add --transport http display http://127.0.0.1:7788/mcp
-```
-
-Open the printed `Display URL` in a browser. The bar turns green ("agent connected").
-Then ask the agent to call `display_state`, `display_act`, `display_image`.
-
-`npm test` runs an end-to-end check with no browser (token rules, WebRTC act/state).
 
 ## Tools
 
@@ -51,8 +79,19 @@ Signaling is one `POST /signal`, so any host that runs Node works:
 Without TURN, a display and the agent must reach each other directly (same LAN or tailnet).
 Add `iceServers` in `poc.mjs` and `display.html` for STUN/TURN.
 
-## Limits (it is a POC)
+## Notes
+
+It is a POC.
 
 - Non-trickle ICE, one DataChannel, JSON only.
 - Image is a canvas capture of the demo page, not a full-page screenshot.
 - Rooms live in memory and vanish on restart.
+
+## Development
+
+```bash
+git clone https://github.com/nat-build-with-oracle/webrtc-mcp-poc && cd webrtc-mcp-poc
+npm install
+npm test            # token rules + act/state over WebRTC, no browser
+npm start           # same server as `maw display start`
+```

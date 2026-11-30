@@ -48,6 +48,9 @@ const aesKey = (k) => crypto.subtle.importKey('raw', unb64u(k), 'AES-GCM', false
 async function seal(obj, k) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(k), te.encode(JSON.stringify(obj)))); const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return 'signet:v1:' + b64u(out) }
 async function open(body, k) { try { if (!body.startsWith('signet:v1:')) return null; const raw = unb64u(body.slice(10).trim()); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, await aesKey(k), raw.slice(12)))) } catch { return null } }
 
+// what the handshake and the channel actually carry, shown in the page's "Protocol log" card
+const protoLog = { items: [], subs: new Set(), push(kind, title, detail = '') { this.items = [...this.items, { at: new Date(), kind, title, detail: String(detail) }].slice(-120); this.subs.forEach((f) => f()) } }
+const short = (t, n = 160) => (t.length > n ? t.slice(0, n) + `… (+${t.length - n})` : t)
 let sendEvent = () => false // page -> agent push (chat); set once the DataChannel exists
 async function connect({ onStatus: report, handlers }) {
   let refused = false // once refused, a later 'closed' must not overwrite the reason
@@ -60,17 +63,19 @@ async function connect({ onStatus: report, handlers }) {
   sessionStorage.setItem('signet.agent.' + room, agentKey)
   const pairing = h.get('pair') === '1', gh = h.get('gh'), issue = h.get('i'), roomKey = h.get('e')
   const me = await displayKey()
+  protoLog.push('i', 'keys', `this display key ${me.pubkey}\nagent key pinned from the URL #fragment ${agentKey}` + (pairing ? '\npairing link: this display key will be enrolled by the agent' : ''))
   const myFp = me.pubkey.slice(0, 16), agentFp = agentKey.slice(0, 16)
   onStatus({ phase: 'connecting', agentFp, myFp, pairing })
   $('status').textContent = `connecting to agent ${agentFp}…` + (pairing ? ` (pairing: this display ${myFp} will be enrolled)` : '')
 
   const pc = new RTCPeerConnection({ iceServers: [] })
   const dc = pc.createDataChannel('mcp')
-  dc.onopen = () => { onStatus({ phase: 'connected', text: `agent ${agentFp} connected`, agentFp, myFp }); history.replaceState({}, '', location.pathname) /* drop token + fragment */ }
+  dc.onopen = () => { protoLog.push('✓', 'P2P DataChannel open', 'signaling is finished; from here the data goes peer to peer, encrypted by DTLS (the fingerprint we signed)'); onStatus({ phase: 'connected', text: `agent ${agentFp} connected`, agentFp, myFp }); history.replaceState({}, '', location.pathname) /* drop token + fragment */ }
   dc.onclose = () => onStatus({ phase: 'closed', text: 'disconnected' })
   onStatus({ stop: () => { dc.close(); pc.close() } })
   dc.onmessage = async (ev) => {
     const { id, method, params } = JSON.parse(ev.data)
+    protoLog.push('←', `agent asks: ${method}`, short(JSON.stringify(params ?? {})))
     try {
       if (method === 'image') { // pull one JPEG frame, split into 16 KB chunks
         const url = document.getElementById('cv').toDataURL('image/jpeg', 0.8), size = 16000, total = Math.ceil(url.length / size)
@@ -90,6 +95,7 @@ async function connect({ onStatus: report, handlers }) {
   const msg = `signet:offer:${room}:${await sha256hex(sdp)}:${nonce}:${at}`
   const sig = b64u(await crypto.subtle.sign('Ed25519', me.kp.privateKey, te.encode(msg)))
   const offer = { sdp, nonce, at, pubkey: me.pubkey, sig }
+  protoLog.push('→', 'OFFER signed by this display', `signed text: ${msg}\nsignature:   ${sig}\nsdp: ${sdp.length} bytes, carries the DTLS fingerprint; its sha256 is inside the signed text`)
 
   let ans
   if (gh) { // GitHub issue as the signaling backend: sealed comments, polled
@@ -97,6 +103,7 @@ async function connect({ onStatus: report, handlers }) {
     if (!tok) { onStatus({ phase: 'refused' }); $('status').textContent = 'refused: no GitHub token'; return }
     localStorage.setItem('signet.gh', tok)
     const base = localStorage.getItem('signet.gh.api') || 'https://api.github.com', H = { accept: 'application/vnd.github+json', authorization: 'Bearer ' + tok, 'content-type': 'application/json' }
+    protoLog.push('→', `OFFER posted as a sealed comment on ${gh}#${issue}`, 'AES-GCM sealed with the room key from the URL #fragment; GitHub sees only signet:v1:…')
     const p = await fetch(`${base}/repos/${gh}/issues/${issue}/comments`, { method: 'POST', headers: H, body: JSON.stringify({ body: await seal({ t: 'offer', ...offer }, roomKey) }) })
     if (!p.ok) { onStatus({ phase: 'refused' }); $('status').textContent = 'github refused: ' + p.status; return }
     const seen = new Set()
@@ -107,13 +114,16 @@ async function connect({ onStatus: report, handlers }) {
     }
     if (!ans) { onStatus({ phase: 'refused' }); $('status').textContent = 'no answer from the agent (timed out)'; return }
   } else {
+    protoLog.push('→', 'POST /signal', 'room token + the signed offer above')
     const r = await fetch('/signal', { method: 'POST', body: JSON.stringify({ room, token: q.get('t'), offer: { type: 'offer', sdp }, nonce, at, pubkey: me.pubkey, sig }) })
     const j = await r.json(); if (!r.ok) { onStatus({ phase: 'refused' }); $('status').textContent = 'refused: ' + j.error + (j.detail ? ' (' + j.detail + ')' : ''); return }
     ans = j
   }
+  protoLog.push('←', 'ANSWER signed by the agent', `signed text: signet:answer:${room}:${(await sha256hex(ans.sdp)).slice(0, 12)}…:${ans.for}:${ans.at}\nsignature:   ${ans.sig}\nagent key:   ${ans.pubkey}`)
   // the agent must prove it is the key pinned in our URL, and that it answers THIS offer
   const ok = ans.pubkey === agentKey && ans.for === nonce && Math.abs(Date.now() - Date.parse(ans.at)) < 300000 &&
     await edVerify(`signet:answer:${room}:${await sha256hex(ans.sdp)}:${nonce}:${ans.at}`, ans.sig, agentKey)
+  protoLog.push(ok ? '✓' : '✗', ok ? 'answer verified' : 'answer REFUSED', ok ? `agent key matches the pinned key, answers THIS offer's nonce, signature valid` : `pinned ${agentKey.slice(0, 16)}… vs answer ${String(ans.pubkey).slice(0, 16)}… (or nonce/signature mismatch)`)
   if (!ok) { onStatus({ phase: 'refused' }); $('status').textContent = 'REFUSED: answer is not signed by the agent in your link'; pc.close(); return }
   await pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp })
 }
@@ -189,7 +199,7 @@ function Chat({ s, connected }) {
     const text = draft.trim().slice(0, 2000)
     if (!text) return
     if (!sendEvent({ event: 'chat', text })) { addChat('system', 'not connected: message not sent'); return }
-    addChat('you', text); setDraft('')
+    protoLog.push('→', 'chat -> agent', text); addChat('you', text); setDraft('')
   }
   const tone = { you: 'bg-sky-600 text-white ml-8', agent: 'bg-slate-100 dark:bg-slate-800 mr-8', system: 'text-xs text-amber-600 text-center' }
   return (
@@ -202,6 +212,22 @@ function Chat({ s, connected }) {
       <div className="flex gap-2">
         <input data-ref aria-label="chat input" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} disabled={!connected} placeholder={connected ? 'type a message…' : 'waiting for the agent…'} className="flex-1 rounded-lg bg-transparent ring-1 ring-slate-300 dark:ring-slate-700 px-3 py-2 disabled:opacity-50" />
         <button data-ref aria-label="send" onClick={send} disabled={!connected} className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 text-white px-3 py-2 text-sm font-medium disabled:opacity-50"><Icon name="Send" />Send</button>
+      </div>
+    </section>
+  )
+}
+
+function ProtocolLog() {
+  const [, force] = useState(0)
+  useEffect(() => { const f = () => force((n) => n + 1); protoLog.subs.add(f); return () => protoLog.subs.delete(f) }, [])
+  const tone = { '→': 'text-sky-500', '←': 'text-violet-500', '✓': 'text-emerald-500', '✗': 'text-red-500', i: 'text-slate-400' }
+  return (
+    <section className="rounded-xl bg-white dark:bg-slate-900 shadow-sm ring-1 ring-slate-200 dark:ring-slate-800 p-4">
+      <div className="flex items-center gap-2 text-sm text-slate-500 mb-2"><Icon name="ScrollText" />Protocol log: what the signed handshake and the channel carry</div>
+      <div id="proto-log" className="font-mono text-[11px] leading-relaxed space-y-2 max-h-96 overflow-auto">
+        {protoLog.items.map((l, i) => (
+          <div key={i}><span className="opacity-50">{l.at.toLocaleTimeString()}</span> <span className={`font-bold ${tone[l.kind] || ''}`}>{l.kind}</span> <b>{l.title}</b>{l.detail && <div className="pl-4 opacity-80 whitespace-pre-wrap break-all">{l.detail}</div>}</div>
+        ))}
       </div>
     </section>
   )
@@ -237,6 +263,7 @@ function App() {
           <div className="flex items-center gap-2 text-sm text-slate-500 mb-2"><Icon name="ListChecks" />Actions this page declares</div>
           <div className="flex flex-wrap gap-2">{Object.entries(ACTIONS).map(([k, v]) => <span key={k} title={v.doc} className="font-mono text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-1">{k}</span>)}</div>
         </section>
+        <ProtocolLog />
         <section className={card}>
           <div className="flex items-center gap-2 text-sm text-slate-500 mb-2"><Icon name="Activity" />Agent activity</div>
           <div className="font-mono text-xs space-y-1 max-h-40 overflow-auto">{log.items.length ? log.items.map((l, i) => <div key={i}><span className="opacity-50">{l.at.toLocaleTimeString()}</span> {l.t}</div>) : <div className="opacity-50">nothing yet</div>}</div>

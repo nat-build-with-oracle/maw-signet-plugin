@@ -10,7 +10,7 @@ import { startMockGithub } from './test/mock-github.mjs'
 
 const PORT = 7799, GH = 7798, B = `http://127.0.0.1:${PORT}`
 const dir = mkdtempSync(join(tmpdir(), 'signet-e2e-'))
-const env = { ...process.env, PORT, SIGNET_KEY_FILE: join(dir, 'agent.json'), SIGNET_AUTH_FILE: join(dir, 'authorized.json'), SIGNET_GH_API: `http://127.0.0.1:${GH}`, GITHUB_TOKEN: 'test', SIGNET_POLL_MS: '300' }
+const env = { ...process.env, PORT, SIGNET_KEY_FILE: join(dir, 'agent.json'), SIGNET_AUTH_FILE: join(dir, 'authorized.json'), SIGNET_GH_API: `http://127.0.0.1:${GH}`, GITHUB_TOKEN: 'test', SIGNET_POLL_MS: '300', SIGNET_TRACE: '1' }
 process.env.SIGNET_GH_API = env.SIGNET_GH_API; process.env.GITHUB_TOKEN = 'test' // the test client talks to the mock too
 const mock = await startMockGithub(GH)
 const srv = spawn('node', ['server.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -85,6 +85,8 @@ try {
   await github.postComment('o/r', 2, 'hello, I am a stranger'); await github.postComment('o/r', 2, github.seal({ t: 'offer', junk: 1 }, github.newRoomKey()))
   e = await rejects(connectDisplay(r.url, M, page, { timeoutMs: 2500 })); check('github: unauthorized key gets no answer', /timed out/.test(e?.message), e?.message)
   check('github: server survived junk comments', json(await tool('signet_list')).length >= 1)
+  // trace: with SIGNET_TRACE=1 the server log shows the signed texts, the verify steps and the channel messages
+  check('trace: server log shows the signed offer text, all 5 verify steps, the signed answer and datachannel traffic', /signed text : signet:offer:/.test(serverLog) && /5 ✓ nonce/.test(serverLog) && /signed text : signet:answer:/.test(serverLog) && /\[datachannel\] agent -> display/.test(serverLog) && /✗ REJECT/.test(serverLog))
   // shutdown: SIGTERM must close any GitHub issue that is still open
   r = await open({ transport: 'github', repo: 'o/r' }); const issueNo = [...mock.issues.keys()].pop()
   check('github issue is open while the room is live', mock.issues.get(issueNo).state === 'open')

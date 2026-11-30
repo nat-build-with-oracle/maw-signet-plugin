@@ -6,7 +6,7 @@ import http from 'node:http'
 import crypto from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { RTCPeerConnection } from 'werift'
-import { NonceCache, SignError, answerMessage, fingerprint, newNonce, openIdentity, sign, verifyOffer } from './lib/sign.mjs'
+import { NonceCache, SignError, answerMessage, offerMessage, fingerprint, newNonce, openIdentity, sign, verifyOffer } from './lib/sign.mjs'
 import { authorize, authorizedSet, defaultAuthFile } from './lib/authorized.mjs'
 import * as github from './lib/github.mjs'
 
@@ -17,6 +17,10 @@ const CALL_TIMEOUT_MS = 8000
 const pagePath = new URL('./display.html', import.meta.url) // read per request: page edits show up without a restart
 const ID = openIdentity() // this agent's key; created chmod 600 on first start
 const nonces = new NonceCache()
+const TRACE = !!process.env.SIGNET_TRACE // print every signaling step and channel message, human-readable
+const out = (...a) => console.error(...a)
+const clip = (s, n = 150) => (s.length > n ? s.slice(0, n) + `… (+${s.length - n})` : s)
+const sdpSummary = (sdp) => `${sdp.length} bytes | ${(sdp.match(/a=fingerprint:\S+ \S{20}/) || ['no fingerprint'])[0]}… | ${(sdp.match(/a=candidate/g) || []).length} ICE candidates`
 const MAX_CHAT = 4000, MAX_INBOX = 100 // chat text and unread messages are capped
 
 /** rooms: id -> { token, expires, used, pc, dc, pending: Map<id,{resolve,reject,chunks,total}>, log: [] } */
@@ -59,13 +63,32 @@ async function handleSignedOffer(room, env) {
   if (room.used) throw new SignError('used', 'room already used')
   if (Date.now() > room.expires) throw new SignError('expired', 'room expired')
   const authorized = authorizedSet()
-  const pubkey = verifyOffer(env, { room: room.id, authorized, nonces, allowEnroll: room.enroll })
+  const steps = []
+  if (TRACE) {
+    out(`\n━━ OFFER   room ${room.id}   display -> agent   (${room.transport === 'github' ? 'sealed GitHub issue comment' : 'HTTP POST /signal'})`)
+    out(`   signed text : ${offerMessage({ room: room.id, sdp: String(env.sdp), nonce: env.nonce, at: env.at })}`)
+    out(`   signature   : ${env.sig}`)
+    out(`   claims key  : ${env.pubkey}`)
+    out(`   sdp         : ${sdpSummary(String(env.sdp))}`)
+  }
+  let pubkey
+  try { pubkey = verifyOffer(env, { room: room.id, authorized, nonces, allowEnroll: room.enroll, steps }) }
+  finally { if (TRACE) { out('   verify'); for (const s of steps) out(`     ${s.n} ${s.ok ? '✓' : '✗ REJECT'} ${s.label.padEnd(11)} ${s.detail}`) } }
   room.used = true // single-use
   if (!authorized.has(pubkey)) { authorize(pubkey, `paired ${new Date().toISOString().slice(0, 10)} room ${room.id}`); log('room', room.id, 'enrolled display', fingerprint(pubkey)) }
   room.display = pubkey
   const answer = await answerOffer(room, { type: 'offer', sdp: env.sdp })
   const at = new Date().toISOString()
-  return { type: 'answer', sdp: answer.sdp, for: env.nonce, at, pubkey: ID.pubkey, sig: sign(ID, answerMessage({ room: room.id, sdp: answer.sdp, offerNonce: env.nonce, at })) }
+  const ansText = answerMessage({ room: room.id, sdp: answer.sdp, offerNonce: env.nonce, at }), ansSig = sign(ID, ansText)
+  if (TRACE) {
+    out(`   room marked used (single-use)`)
+    out(`━━ ANSWER  room ${room.id}   agent -> display`)
+    out(`   signed text : ${ansText}`)
+    out(`   signature   : ${ansSig}`)
+    out(`   agent key   : ${ID.pubkey}   (the display must match this to the key pinned in its URL #fragment)`)
+    out(`   sdp         : ${sdpSummary(answer.sdp)}`)
+  }
+  return { type: 'answer', sdp: answer.sdp, for: env.nonce, at, pubkey: ID.pubkey, sig: ansSig }
 }
 
 async function onGithubComment(room, c) {
@@ -84,6 +107,7 @@ async function answerOffer(room, offer) {
   pc.onDataChannel.subscribe((dc) => {
     room.dc = dc
     log('room', room.id, 'datachannel open')
+    if (TRACE) out(`━━ P2P     room ${room.id}   WebRTC DataChannel open: signaling is finished, the server is no longer in the data path`)
     dc.onMessage.subscribe((raw) => onDisplayMessage(room, String(raw)))
     dc.stateChanged.subscribe((s) => s === "closed" && closeRoom(room, "datachannel closed"))
   })
@@ -100,6 +124,7 @@ async function answerOffer(room, offer) {
 function onDisplayMessage(room, text) {
   let m
   try { m = JSON.parse(text) } catch { return }
+  if (TRACE) out(`   [datachannel] display -> agent   ${clip(text)}`)
   if (m.event === 'chat') { // a message typed by the person at the display: pushed, not requested
     if (typeof m.text !== 'string' || !m.text.trim() || !room.display) return
     if (room.inbox.length >= MAX_INBOX) room.inbox.shift()
@@ -127,6 +152,7 @@ function call(room, method, params = {}) {
     const t = setTimeout(() => { room.pending.delete(id); reject(new Error(`display did not answer ${method} in ${CALL_TIMEOUT_MS} ms`)) }, CALL_TIMEOUT_MS)
     room.pending.set(id, { chunks: [], resolve: (v) => { clearTimeout(t); resolve(v) }, reject: (e) => { clearTimeout(t); reject(e) } })
     room.dc.send(JSON.stringify({ id, method, params }))
+    if (TRACE) out(`   [datachannel] agent -> display   ${clip(JSON.stringify({ id, method, params }))}`)
     room.log.push({ ts: Date.now(), method, params })
   })
 }

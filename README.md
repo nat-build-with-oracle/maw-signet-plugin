@@ -77,6 +77,13 @@ the data moves peer to peer. The display needs a GitHub token once (fine-grained
 the page asks and keeps it in `localStorage`); the agent uses `GITHUB_TOKEN` or `gh auth token`.
 Polling uses ETags, so unchanged polls do not count against the rate limit.
 
+## See the handshake: trace log
+
+`SIGNET_TRACE=1 maw signet start` prints every step of a pairing, human-readable: the signed offer text and signature,
+the five verify steps (shape, fresh, signature, authorized, nonce) with a tick or `✗ REJECT`, the signed answer, the
+moment the P2P channel opens, then every message on the channel (including chat). The page shows the same from the
+display's side in its **Protocol log** card. A recorded run is in [TRACE.md](TRACE.md).
+
 ## Configuration
 
 | Env | Default | Meaning |
@@ -85,6 +92,7 @@ Polling uses ETags, so unchanged polls do not count against the rate limit.
 | `SIGNET_AUTH_FILE` | `~/.config/signet/authorized.json` | trusted display keys |
 | `SIGNET_URL` | `http://127.0.0.1:7788` | server the CLI talks to |
 | `HOST` / `PORT` | `127.0.0.1` / `7788` | server bind |
+| `SIGNET_TRACE` | off | `1` prints the handshake and channel messages |
 | `SIGNET_GH_API` / `SIGNET_POLL_MS` | GitHub / `2000` | GitHub API base, poll interval |
 
 ## Notes

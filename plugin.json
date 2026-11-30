@@ -7,7 +7,7 @@
   "description": "Signed trust between an AI agent and a screen. Ed25519 keys (the herdr-federation format), signed offers and answers, an authorized-displays list, and a WebRTC DataChannel the agent reads and controls a page through. Signaling over HTTP or GitHub issues.",
   "cli": {
     "command": "signet",
-    "help": "maw signet start | open [--pair] [--github OWNER/REPO] | whoami | key new|address|sign|verify | authorize <pubkey> [label] | revoke <pubkey> | authorized | list | state | snapshot | image | act | say | inbox [--follow] | join <url> | tools | call | test"
+    "help": "maw signet start | open [--pair] [--github OWNER/REPO] | whoami | key new|address|sign|verify | authorize <pubkey> [label] | revoke <pubkey> | authorized | list | state | snapshot | image | act | pair <code> | say | inbox [--follow] | join <url> | tools | call | test"
   },
   "capabilities": [
     "net:fetch",

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { NonceCache, WINDOW_MS, SignError, answerMessage, offerMessage, openIdentity, sign, verify, verifyOffer, fingerprint, newNonce } from './lib/sign.mjs'
+import { pairCode, fmtCode, normCode, NonceCache, WINDOW_MS, SignError, answerMessage, offerMessage, openIdentity, sign, verify, verifyOffer, fingerprint, newNonce } from './lib/sign.mjs'
 
 let pass = 0, fail = 0
 const t = (name, fn) => { try { fn(); console.log('PASS', name); pass++ } catch (e) { console.log('FAIL', name, '-', e.message); fail++ } }
@@ -31,4 +31,10 @@ t('offer for another room rejected', () => assert.equal(code(() => verifyOffer(m
 t('offer signature cannot be replayed as an answer', () => { const e = mk(B); assert.equal(verify(answerMessage({ room, sdp, offerNonce: e.nonce, at: e.at }), e.sig, B.pubkey), false) })
 t('bad shape rejected', () => assert.equal(code(() => verifyOffer({ sdp: 1 }, ctx())), 'bad_shape'))
 t('nonce cache forgets after 2 windows', () => { const n = new NonceCache(); assert.ok(n.use('x', 0)); assert.ok(!n.use('x', 1000)); assert.ok(n.use('x', 2 * WINDOW_MS + 1)) })
+const pc = { room: 'r1', agentPub: A.pubkey, displayPub: B.pubkey, nonce: 'n1' }
+t('pairing code: 6 digits, deterministic', () => { assert.match(pairCode(pc), /^\d{6}$/); assert.equal(pairCode(pc), pairCode({ ...pc })) })
+t('pairing code changes if ANY input changes (room, either key, nonce)', () => { const c = pairCode(pc); for (const k of [{ room: 'r2' }, { agentPub: M.pubkey }, { displayPub: M.pubkey }, { nonce: 'n2' }]) assert.notEqual(pairCode({ ...pc, ...k }), c, JSON.stringify(Object.keys(k))) })
+t('pairing code: a swapped agent key (man in the middle) gives a different code', () => assert.notEqual(pairCode({ ...pc, agentPub: M.pubkey }), pairCode(pc)))
+t('pairing code spreads over the range (no obvious bias)', () => { const seen = new Set(); for (let i = 0; i < 400; i++) seen.add(pairCode({ ...pc, nonce: 'x' + i })); assert.ok(seen.size > 380) })
+t('fmtCode / normCode round trip', () => { assert.equal(fmtCode('482913'), '482 913'); assert.equal(normCode(' 482-913 '), '482913') })
 console.log(`${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0)

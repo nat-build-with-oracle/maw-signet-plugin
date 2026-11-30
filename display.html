@@ -64,6 +64,11 @@ const protoLog = (() => {
   if (items.length) o.push('—', 'new page load: earlier history is above (kept across loads)')
   return o
 })()
+const pairStore = { v: null, subs: new Set(), set(v) { this.v = v; this.subs.forEach((f) => f()) } } // kept OUT of the page state on purpose: signet_state must never reveal the code
+async function pairCodeOf(room, agentPub, displayPub, nonce) { // identical to pairCode() in lib/sign.mjs
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`signet:pair-code:${room}:${agentPub}:${displayPub}:${nonce}`)))
+  return String((((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0) % 1000000).padStart(6, '0')
+}
 const short = (t, n = 160) => (t.length > n ? t.slice(0, n) + `… (+${t.length - n})` : t)
 let sendEvent = () => false // page -> agent push (chat); set once the DataChannel exists
 async function connect({ onStatus: report, handlers }) {
@@ -88,7 +93,14 @@ async function connect({ onStatus: report, handlers }) {
   dc.onclose = () => onStatus({ phase: 'closed', text: 'disconnected' })
   onStatus({ stop: () => { dc.close(); pc.close() } })
   dc.onmessage = async (ev) => {
-    const { id, method, params } = JSON.parse(ev.data)
+    const msg = JSON.parse(ev.data)
+    if (msg.event === 'pair') { // the agent tells us where the pairing stands
+      if (msg.state === 'pending') { pairStore.set({ state: 'pending', code: myCode, until: msg.until }); protoLog.push('i', 'pairing: this display is NOT trusted yet', 'the 6-digit code is shown on the page; give it to your agent in ITS session (never type it into this page or its chat)') }
+      else if (msg.state === 'confirmed') { pairStore.set({ state: 'confirmed' }); protoLog.push('✓', 'pairing confirmed by the human at the agent', 'this display key is now trusted'); setTimeout(() => pairStore.v?.state === 'confirmed' && pairStore.set(null), 4000) }
+      else { pairStore.set({ state: 'failed', reason: msg.reason }); onStatus({ phase: 'refused' }); $('status').textContent = 'pairing failed: ' + msg.reason; protoLog.push('✗', 'pairing failed', msg.reason) }
+      return
+    }
+    const { id, method, params } = msg
     protoLog.push('←', `agent asks: ${method}`, short(JSON.stringify(params ?? {})))
     try {
       if (method === 'image') { // pull one JPEG frame, split into 16 KB chunks
@@ -109,6 +121,7 @@ async function connect({ onStatus: report, handlers }) {
   const msg = `signet:offer:${room}:${await sha256hex(sdp)}:${nonce}:${at}`
   const sig = b64u(await crypto.subtle.sign('Ed25519', me.kp.privateKey, te.encode(msg)))
   const offer = { sdp, nonce, at, pubkey: me.pubkey, sig }
+  const myCode = await pairCodeOf(room, agentKey, me.pubkey, nonce) // from the agent key pinned in OUR link, our key and our nonce
   protoLog.push('→', 'OFFER signed by this display', `signed text: ${msg}\nsignature:   ${sig}\nsdp: ${sdp.length} bytes, carries the DTLS fingerprint; its sha256 is inside the signed text`)
 
   let ans
@@ -205,6 +218,25 @@ function Canvas({ s }) {
   return <canvas id="cv" ref={ref} width="320" height="160" className="w-full max-w-xs rounded-lg" />
 }
 
+function PairCard() {
+  const [, force] = useState(0)
+  const [left, setLeft] = useState(0)
+  useEffect(() => { const f = () => force((n) => n + 1); pairStore.subs.add(f); return () => pairStore.subs.delete(f) }, [])
+  const p = pairStore.v
+  useEffect(() => { if (p?.state !== 'pending') return; const t = setInterval(() => setLeft(Math.max(0, Math.round((p.until - Date.now()) / 1000))), 500); return () => clearInterval(t) }, [p?.state, p?.until])
+  if (!p) return null
+  if (p.state === 'confirmed') return <section id="pair-card" className="rounded-xl bg-emerald-600 text-white p-4 flex items-center gap-2"><Icon name="ShieldCheck" />Paired. This display is now trusted.</section>
+  if (p.state === 'failed') return <section id="pair-card" className="rounded-xl bg-red-600 text-white p-4 flex items-center gap-2"><Icon name="ShieldAlert" />Pairing failed: {p.reason}</section>
+  return (
+    <section id="pair-card" className="rounded-xl bg-amber-500 text-black p-4">
+      <div className="flex items-center gap-2 text-sm font-medium"><Icon name="KeyRound" />Pairing: this display is not trusted yet</div>
+      <div id="pair-code" className="my-3 text-center font-mono text-5xl font-bold tracking-widest">{p.code.slice(0, 3)} {p.code.slice(3)}</div>
+      <div className="text-sm">Tell this code to your agent <b>in the agent's own session</b> (<code>maw signet pair {p.code}</code>). Never type it into this page or its chat: this page is what is being verified.</div>
+      <div className="text-xs mt-2 opacity-75">expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</div>
+    </section>
+  )
+}
+
 function Chat({ s, connected }) {
   const [draft, setDraft] = useState('')
   const end = useRef()
@@ -224,7 +256,7 @@ function Chat({ s, connected }) {
         <div ref={end} />
       </div>
       <div className="flex gap-2">
-        <input data-ref aria-label="chat input" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} disabled={!connected} placeholder={connected ? 'type a message…' : 'waiting for the agent…'} className="flex-1 rounded-lg bg-transparent ring-1 ring-slate-300 dark:ring-slate-700 px-3 py-2 disabled:opacity-50" />
+        <input data-ref aria-label="chat input" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} disabled={!connected} placeholder={connected ? 'type a message…' : pairStore.v?.state === 'pending' ? 'chat starts after pairing' : 'waiting for the agent…'} className="flex-1 rounded-lg bg-transparent ring-1 ring-slate-300 dark:ring-slate-700 px-3 py-2 disabled:opacity-50" />
         <button data-ref aria-label="send" onClick={send} disabled={!connected} className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 text-white px-3 py-2 text-sm font-medium disabled:opacity-50"><Icon name="Send" />Send</button>
       </div>
     </section>
@@ -294,7 +326,7 @@ function App() {
   const s = useStore()
   const [st, setSt] = useState({ phase: 'connecting' })
   const [, force] = useState(0)
-  useEffect(() => { log.subs.add(() => force((n) => n + 1)); connect({ handlers: HANDLERS, onStatus: (p) => setSt((o) => ({ ...o, ...p })) }).catch((e) => setSt({ phase: 'refused', text: 'error: ' + e.message })) }, [])
+  useEffect(() => { pairStore.subs.add(() => force((n) => n + 1)); log.subs.add(() => force((n) => n + 1)); connect({ handlers: HANDLERS, onStatus: (p) => setSt((o) => ({ ...o, ...p })) }).catch((e) => setSt({ phase: 'refused', text: 'error: ' + e.message })) }, [])
   useEffect(() => { document.documentElement.classList.toggle('dark', s.theme === 'night') }, [s.theme])
   const pref = (k, d) => localStorage.getItem(k) ?? d
   const [side, setSideS] = useState(() => pref('signet.overlay.side', 'right'))
@@ -312,7 +344,8 @@ function App() {
       <div id="page" className="flex-1 min-w-0 h-full overflow-auto">
       <Status st={st} />
       <main className="mx-auto max-w-xl p-4 grid gap-4">
-        <Chat s={s} connected={st.phase === 'connected'} />
+        <PairCard />
+        <Chat s={s} connected={st.phase === 'connected' && pairStore.v?.state !== 'pending'} />
         <section className={card}>
           <div className="flex items-center gap-2 text-sm text-slate-500"><Icon name="Hash" />Counter</div>
           <div className="text-5xl font-semibold my-2 tabular-nums" id="count">{s.count}</div>

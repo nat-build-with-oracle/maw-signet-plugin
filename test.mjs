@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connectDisplay } from './lib/client.mjs'
 import * as github from './lib/github.mjs'
-import { openIdentity } from './lib/sign.mjs'
+import { openIdentity, pairCode } from './lib/sign.mjs'
 import { startMockGithub } from './test/mock-github.mjs'
 
 const PORT = 7799, GH = 7798, B = `http://127.0.0.1:${PORT}`
 const dir = mkdtempSync(join(tmpdir(), 'signet-e2e-'))
-const env = { ...process.env, PORT, SIGNET_KEY_FILE: join(dir, 'agent.json'), SIGNET_AUTH_FILE: join(dir, 'authorized.json'), SIGNET_GH_API: `http://127.0.0.1:${GH}`, GITHUB_TOKEN: 'test', SIGNET_POLL_MS: '300', SIGNET_TRACE: '1' }
+const env = { ...process.env, PORT, SIGNET_KEY_FILE: join(dir, 'agent.json'), SIGNET_AUTH_FILE: join(dir, 'authorized.json'), SIGNET_GH_API: `http://127.0.0.1:${GH}`, GITHUB_TOKEN: 'test', SIGNET_POLL_MS: '300', SIGNET_TRACE: '1', SIGNET_PAIR_TTL_MS: '4000' }
 process.env.SIGNET_GH_API = env.SIGNET_GH_API; process.env.GITHUB_TOKEN = 'test' // the test client talks to the mock too
 const mock = await startMockGithub(GH)
 const srv = spawn('node', ['server.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -31,15 +31,29 @@ const D = openIdentity(join(dir, 'display.json')), M = openIdentity(join(dir, 'm
 const open = async (a = {}) => json(await tool('signet_open', a))
 
 try {
-  check('tools/list has 9 tools, all signet_*', (await rpc('tools/list')).result.tools.filter((t) => t.name.startsWith('signet_')).length === 9)
+  check('tools/list has 10 tools, all signet_*', (await rpc('tools/list')).result.tools.filter((t) => t.name.startsWith('signet_')).length === 10)
   const who = json(await tool('signet_whoami'))
   check('whoami reports agent key, 0 authorized', /^[0-9a-f]{64}$/.test(who.pubkey) && who.authorizedDisplays === 0)
 
   // --- HTTP transport
   let r = await open({ pair: true })
   check('URL carries the agent key in the #fragment', new URL(r.url).hash.includes(`k=${who.pubkey}`))
-  let c = await connectDisplay(r.url, D, page)
-  check('pairing enrolls the display key', JSON.parse(readFileSync(env.SIGNET_AUTH_FILE, 'utf8'))[0]?.pubkey === D.pubkey)
+  let c = await connectDisplay(r.url, D, page); await new Promise((r) => setTimeout(r, 400))
+  const authKeys = () => { try { return JSON.parse(readFileSync(env.SIGNET_AUTH_FILE, 'utf8')) } catch { return [] } }
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms))
+  const other = (code) => (code === '000000' ? '000001' : '000000')
+  check('pairing: the channel opens but the NEW display is untrusted (key not saved yet)', authKeys().length === 0 && c.pair.state === 'pending', `pair state ${c.pair.state}, authorized ${authKeys().length}`)
+  const pend = await tool('signet_act', { action: 'increment' })
+  check('pairing: act is refused while pending', pend.isError === true && /pairing pending/.test(pend.content[0].text), JSON.stringify(pend).slice(0, 120))
+  c.dc.send(JSON.stringify({ event: 'chat', text: `my code is ${c.code}` })); await sleepMs(300)
+  check('pairing: chat from an unconfirmed display is dropped (the page cannot confirm itself by chatting the code)', (await tool('signet_inbox', {})).content[0].text === 'no new messages')
+  const listed = JSON.stringify(json(await tool('signet_list')))
+  check('pairing: signet_list shows pending and never contains the code', /pending/.test(listed) && !listed.includes(c.code), listed.slice(0, 160))
+  let bad = await tool('signet_pair', { code: other(c.code) }); check('pairing: a wrong code is refused, 2 tries left', bad.isError && /2 tries left/.test(bad.content[0].text), bad.content[0].text)
+  const mitm = pairCode({ room: r.room, agentPub: M.pubkey, displayPub: D.pubkey, nonce: 'x' }) // what a man in the middle with another agent key would show
+  bad = await tool('signet_pair', { code: mitm }); check('pairing: the code from a swapped agent key does not match', bad.isError && /1 try left/.test(bad.content[0].text), bad.content[0].text)
+  const okp = await tool('signet_pair', { code: c.code.slice(0, 3) + ' ' + c.code.slice(3) }); await sleepMs(300)
+  check('pairing: the right code (typed with a space) confirms; key saved; the display is told', !okp.isError && authKeys()[0]?.pubkey === D.pubkey && c.pair.state === 'confirmed', JSON.stringify(okp).slice(0, 120))
   check('act over signed WebRTC', json(await tool('signet_act', { action: 'increment' })).count === 1)
   check('state over signed WebRTC', json(await tool('signet_state')).count === 1)
   const img = await tool('signet_image'); check('image reassembled from chunks', img.content[0].type === 'image' && img.content[0].data.length === 40000)
@@ -57,6 +71,17 @@ try {
   inbox = json(await tool('signet_inbox', {})); check('chat: non-string and blank messages ignored, oversize truncated to 4000', inbox.length === 1 && inbox[0].text.length === 4000, `${inbox.length} msgs, ${inbox[0]?.text.length} chars`)
   await tool('signet_say', { text: 'hello person' }); check('chat: signet_say reaches the display as an act', said.at(-1) === 'hello person', JSON.stringify(said))
   c.close(); await new Promise((r) => setTimeout(r, 300))
+
+  // pairing, three wrong codes: the room is cancelled and the key is never saved
+  const M2 = openIdentity(join(dir, 'm2.json')); r = await open({ pair: true }); c = await connectDisplay(r.url, M2, page); await sleepMs(300)
+  let last; for (let i = 0; i < 3; i++) last = await tool('signet_pair', { code: other(c.code) }); await sleepMs(700)
+  check('pairing: 3 wrong codes cancel the pairing, close the room, and the key is never saved', last.isError && /cancelled/.test(last.content[0].text) && c.pair.state === 'failed' && !authKeys().some((k) => k.pubkey === M2.pubkey) && !json(await tool('signet_list')).some((x) => x.room === r.room), last.content[0].text)
+  c.close()
+  // pairing, nobody confirms: it expires on its own
+  const M3 = openIdentity(join(dir, 'm3.json')); r = await open({ pair: true }); c = await connectDisplay(r.url, M3, page); await sleepMs(4800)
+  check('pairing: an unconfirmed pairing expires (4 s here, 2 min by default) and is not saved', c.pair.state === 'failed' && c.pair.reason === 'expired' && !authKeys().some((k) => k.pubkey === M3.pubkey), JSON.stringify(c.pair))
+  const late = await tool('signet_pair', { code: c.code }); check('pairing: a late correct code is too late', late.isError === true, late.content[0].text)
+  c.close()
 
   r = await open() // no pairing now
   c = await connectDisplay(r.url, D, page); check('authorized display reconnects without pairing', true); c.close(); await new Promise((r) => setTimeout(r, 300))

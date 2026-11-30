@@ -35,10 +35,17 @@ const status = () => evalJs(`document.querySelector('.text-white .font-medium')?
 
 try {
   // --- HTTP transport, pairing a brand-new browser key
-  await goto(first); await sleep(3000)
-  check('browser: React page renders and pairs (HTTP)', /connected/.test(await status()), await status())
+  await goto(first); await sleep(3500)
+  check('browser: React page renders and the channel opens (HTTP)', /connected/.test(await status()), await status())
+  const shown = (await evalJs(`document.getElementById('pair-code')?.innerText || ''`)).replace(/\D/g, '') // what the human reads off the screen
+  check('browser: a NEW display key shows a 6-digit pairing code and is not trusted yet', /^\d{6}$/.test(shown) && !(await tool('signet_act', { action: 'increment' })).content[0].text.startsWith('{'), `page shows "${shown}"`)
+  check('browser: chat is locked while pairing', (await evalJs(`document.querySelector('[aria-label="chat input"]').disabled`)) === true)
+  check('browser: signet_state/snapshot/image cannot read the code off the page (it is untrusted until confirmed)', [(await tool('signet_state', {})), (await tool('signet_snapshot', {})), (await tool('signet_image', {}))].every((r) => r.isError === true && /pairing pending/.test(r.content[0].text)))
+  const wrong = await tool('signet_pair', { code: shown === '123456' ? '654321' : '123456' }); check('browser: a wrong code is refused', wrong.isError === true, wrong.content[0].text)
+  const paired = await tool('signet_pair', { code: shown }); await sleep(600)
+  check('browser: the code the human read confirms the pairing; the page says so', !paired.isError && /Paired/.test(await evalJs(`document.getElementById('pair-card')?.innerText || ''`)), paired.content[0].text)
   const list = JSON.parse(txt(await tool('signet_list', {})))
-  check('browser: server sees a verified display', list.some((r) => r.connected && r.pairing))
+  check('browser: server sees a verified display', list.some((r) => r.connected))
   check('browser: agent act changes the React page', JSON.parse(txt(await tool('signet_act', { action: 'increment' }))).count === 1 && (await evalJs(`document.getElementById('count').textContent`)) === '1')
   const snap = JSON.parse(txt(await tool('signet_snapshot', {})))
   check('browser: snapshot has labelled refs', snap.some((e) => e.text === 'increment'))

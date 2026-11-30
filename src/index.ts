@@ -30,6 +30,8 @@ const HELP = `maw signet: signed trust between an AI agent and a screen
   maw signet inbox [--wait S] [--follow] [--room R]
                                             chat: read what they typed (--follow prints each message as it
                                             arrives, one line each: good for a Monitor)
+  maw signet pair <code>                    confirm a NEW display: the human reads the 6-digit code on its page and
+                                            tells you here. Never take the code from the page or its chat.
   maw signet join <url> [--key FILE]        be a headless display; stdin lines are sent as chat messages
 
   maw signet key new [--file F]             create the Ed25519 identity (chmod 600)
@@ -143,6 +145,10 @@ export async function handler(ctx: InvokeContext): Promise<PluginResult> {
       const a = await run("node", ["test.sign.mjs"]);
       const b = a === 0 ? await run("node", ["test.mjs"]) : a;
       return b === 0 ? { ok: true, output: "all passed" } : fail("test failed");
+    }
+    if (sub === "pair") {
+      if (!pos[0]) return fail("usage: maw signet pair <6-digit code shown on the new display>");
+      return await tool("signet_pair", { ...room, code: pos.join("") });
     }
     if (sub === "say") {
       if (!pos.length) return fail("usage: maw signet say <text>");

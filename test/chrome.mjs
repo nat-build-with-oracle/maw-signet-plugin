@@ -8,7 +8,7 @@ export const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Co
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export async function launch(port) {
-  const proc = spawn(CHROME, ['--headless=new', '--disable-gpu', '--incognito', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'signet-chrome-'))}`, `--remote-debugging-port=${port}`, 'about:blank'], { stdio: 'ignore' })
+  const proc = spawn(CHROME, ['--headless=new', '--disable-gpu', '--incognito', '--window-size=1280,900', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'signet-chrome-'))}`, `--remote-debugging-port=${port}`, 'about:blank'], { stdio: 'ignore' })
   for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/json`); break } catch { await sleep(200) } }
   const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page')
   const ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r))

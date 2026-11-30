@@ -15,6 +15,10 @@
   *::-webkit-scrollbar-thumb:hover { background: #94a3b8; background-clip: content-box; }
   .dark *::-webkit-scrollbar-thumb:hover { background: #3a4454; background-clip: content-box; }
   *::-webkit-scrollbar-corner { background: transparent; }
+  /* the protocol overlay is black glass on both themes, so its scrollbar is dark on both too */
+  .sig-overlay { color-scheme: dark; scrollbar-color: #4b5563 transparent; }
+  .sig-overlay *::-webkit-scrollbar-thumb { background: #4b5563; background-clip: content-box; }
+  .sig-overlay *::-webkit-scrollbar-thumb:hover { background: #6b7280; background-clip: content-box; }
 </style>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>tailwind.config = { darkMode: 'class' }</script>
@@ -49,7 +53,17 @@ async function seal(obj, k) { const iv = crypto.getRandomValues(new Uint8Array(1
 async function open(body, k) { try { if (!body.startsWith('signet:v1:')) return null; const raw = unb64u(body.slice(10).trim()); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, await aesKey(k), raw.slice(12)))) } catch { return null } }
 
 // what the handshake and the channel actually carry, shown in the page's "Protocol log" card
-const protoLog = { items: [], subs: new Set(), push(kind, title, detail = '') { this.items = [...this.items, { at: new Date(), kind, title, detail: String(detail) }].slice(-120); this.subs.forEach((f) => f()) } }
+const protoLog = (() => {
+  const KEY = 'signet.proto.v1', MAX = 300
+  let items = []
+  try { items = JSON.parse(localStorage.getItem(KEY) || '[]').map((l) => ({ ...l, at: new Date(l.at) })) } catch {}
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(items)) } catch {} }
+  const o = { subs: new Set(), get items() { return items },
+    push(kind, title, detail = '') { items = [...items, { at: new Date(), kind, title, detail: String(detail) }].slice(-MAX); save(); o.subs.forEach((f) => f()) },
+    clear() { items = []; save(); o.subs.forEach((f) => f()) } }
+  if (items.length) o.push('—', 'new page load: earlier history is above (kept across loads)')
+  return o
+})()
 const short = (t, n = 160) => (t.length > n ? t.slice(0, n) + `… (+${t.length - n})` : t)
 let sendEvent = () => false // page -> agent push (chat); set once the DataChannel exists
 async function connect({ onStatus: report, handlers }) {
@@ -174,7 +188,7 @@ function Status({ st }) {
         <div className="font-medium truncate">{st.text || 'connecting…'}</div>
         {st.myFp && <div className="text-xs opacity-80 font-mono">agent {st.agentFp} · this display {st.myFp}{st.pairing ? ' · pairing: this display key will be enrolled' : ''}</div>}
       </div>
-      {st.phase === 'connected' && st.stop && <button data-ref aria-label="Stop agent" onClick={st.stop} className="ml-auto inline-flex items-center gap-1 rounded bg-white/20 hover:bg-white/30 px-3 py-1.5 text-sm"><Icon name="OctagonX" />Stop agent</button>}
+      {st.phase === 'connected' && st.stop && <button data-ref aria-label="Stop agent" onClick={st.stop} className="shrink-0 inline-flex items-center gap-1 rounded bg-white/20 hover:bg-white/30 px-3 py-1.5 text-sm"><Icon name="OctagonX" />Stop agent</button>}
     </div>
   )
 }
@@ -217,19 +231,43 @@ function Chat({ s, connected }) {
   )
 }
 
-function ProtocolLog() {
+function ProtocolOverlay({ phase }) {
   const [, force] = useState(0)
+  const [open, setOpen] = useState(() => localStorage.getItem('signet.overlay.open') !== '0')
+  const [side, setSide] = useState(() => localStorage.getItem('signet.overlay.side') || 'right')
+  const box = useRef()
   useEffect(() => { const f = () => force((n) => n + 1); protoLog.subs.add(f); return () => protoLog.subs.delete(f) }, [])
-  const tone = { '→': 'text-sky-500', '←': 'text-violet-500', '✓': 'text-emerald-500', '✗': 'text-red-500', i: 'text-slate-400' }
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight }, [protoLog.items.length, open])
+  const set = (k, v, fn) => { localStorage.setItem(k, v); fn(v) }
+  const tone = { '→': 'text-sky-400', '←': 'text-violet-400', '✓': 'text-emerald-400', '✗': 'text-red-400', i: 'text-slate-400', '—': 'text-amber-400' }
+  const live = phase === 'connecting' || !phase
+  const edge = side === 'left' ? 'left-0' : 'right-0'
+  if (!open) return (
+    <button data-ref aria-label="show protocol log" onClick={() => set('signet.overlay.open', '1', () => setOpen(true))} className={`sig-overlay fixed bottom-4 ${side === 'left' ? 'left-4' : 'right-4'} z-50 inline-flex items-center gap-2 rounded-full bg-black/70 backdrop-blur-sm text-slate-100 ring-1 ring-white/10 px-3 py-2 text-xs font-medium shadow-lg`}>
+      <Icon name="ScrollText" />protocol log <span className="rounded-full bg-white/15 px-1.5">{protoLog.items.length}</span>
+    </button>
+  )
   return (
-    <section className="rounded-xl bg-white dark:bg-slate-900 shadow-sm ring-1 ring-slate-200 dark:ring-slate-800 p-4">
-      <div className="flex items-center gap-2 text-sm text-slate-500 mb-2"><Icon name="ScrollText" />Protocol log: what the signed handshake and the channel carry</div>
-      <div id="proto-log" className="font-mono text-[11px] leading-relaxed space-y-2 max-h-96 overflow-auto">
+    <aside id="proto-overlay" className={`sig-overlay fixed top-0 ${edge} z-50 h-full w-[min(28rem,100vw)] flex flex-col bg-black/70 backdrop-blur-sm text-slate-100 shadow-2xl ${side === 'left' ? 'border-r' : 'border-l'} border-white/10`}>
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10 text-xs">
+        <span className={`inline-block w-2 h-2 rounded-full ${live ? 'bg-amber-400 animate-pulse' : phase === 'connected' ? 'bg-emerald-400' : 'bg-red-400'}`} />
+        <Icon name="ScrollText" />
+        <b className="truncate">{live ? 'signaling…' : phase === 'connected' ? 'P2P open' : phase === 'refused' ? 'refused' : 'closed'}</b>
+        <span className="opacity-50">{protoLog.items.length} entries</span>
+        <span className="ml-auto flex items-center gap-1">
+          <button data-ref aria-label="dock left" title="dock left" onClick={() => set('signet.overlay.side', 'left', setSide)} className={`rounded p-1 hover:bg-white/15 ${side === 'left' ? 'bg-white/15' : ''}`}><Icon name="PanelLeft" /></button>
+          <button data-ref aria-label="dock right" title="dock right" onClick={() => set('signet.overlay.side', 'right', setSide)} className={`rounded p-1 hover:bg-white/15 ${side === 'right' ? 'bg-white/15' : ''}`}><Icon name="PanelRight" /></button>
+          <button data-ref aria-label="clear history" title="clear history" onClick={() => protoLog.clear()} className="rounded p-1 hover:bg-white/15"><Icon name="Trash2" /></button>
+          <button data-ref aria-label="hide protocol log" title="hide" onClick={() => set('signet.overlay.open', '0', () => setOpen(false))} className="rounded p-1 hover:bg-white/15"><Icon name="X" /></button>
+        </span>
+      </div>
+      <div id="proto-log" ref={box} className="flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed space-y-2">
+        {protoLog.items.length === 0 && <div className="opacity-50">nothing yet</div>}
         {protoLog.items.map((l, i) => (
-          <div key={i}><span className="opacity-50">{l.at.toLocaleTimeString()}</span> <span className={`font-bold ${tone[l.kind] || ''}`}>{l.kind}</span> <b>{l.title}</b>{l.detail && <div className="pl-4 opacity-80 whitespace-pre-wrap break-all">{l.detail}</div>}</div>
+          <div key={i}><span className="opacity-40">{l.at.toLocaleTimeString()}</span> <span className={`font-bold ${tone[l.kind] || ''}`}>{l.kind}</span> <b>{l.title}</b>{l.detail && <div className="pl-4 opacity-75 whitespace-pre-wrap break-all">{l.detail}</div>}</div>
         ))}
       </div>
-    </section>
+    </aside>
   )
 }
 
@@ -243,6 +281,7 @@ function App() {
   const btn = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-slate-300 dark:ring-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
   return (
     <div>
+      <ProtocolOverlay phase={st.phase} />
       <Status st={st} />
       <main className="mx-auto max-w-xl p-4 grid gap-4">
         <Chat s={s} connected={st.phase === 'connected'} />
@@ -263,7 +302,6 @@ function App() {
           <div className="flex items-center gap-2 text-sm text-slate-500 mb-2"><Icon name="ListChecks" />Actions this page declares</div>
           <div className="flex flex-wrap gap-2">{Object.entries(ACTIONS).map(([k, v]) => <span key={k} title={v.doc} className="font-mono text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-1">{k}</span>)}</div>
         </section>
-        <ProtocolLog />
         <section className={card}>
           <div className="flex items-center gap-2 text-sm text-slate-500 mb-2"><Icon name="Activity" />Agent activity</div>
           <div className="font-mono text-xs space-y-1 max-h-40 overflow-auto">{log.items.length ? log.items.map((l, i) => <div key={i}><span className="opacity-50">{l.at.toLocaleTimeString()}</span> {l.t}</div>) : <div className="opacity-50">nothing yet</div>}</div>

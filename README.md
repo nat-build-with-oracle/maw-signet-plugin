@@ -82,7 +82,7 @@ Polling uses ETags, so unchanged polls do not count against the rate limit.
 `SIGNET_TRACE=1 maw signet start` prints every step of a pairing, human-readable: the signed offer text and signature,
 the five verify steps (shape, fresh, signature, authorized, nonce) with a tick or `✗ REJECT`, the signed answer, the
 moment the P2P channel opens, then every message on the channel (including chat). The page shows the same from the
-display's side in its **Protocol log** card. A recorded run is in [TRACE.md](TRACE.md).
+display's side in the **protocol overlay**: translucent black glass docked to the right (or left), open while signaling, with its history kept across page loads (hide it to a small tab, clear it, or dock it on the other side). A recorded run is in [TRACE.md](TRACE.md).
 
 ## Configuration
 

@@ -45,6 +45,22 @@ try {
   const img = await tool('signet_image', {}); check('browser: canvas JPEG returned', img.content[0].type === 'image' && img.content[0].data.length > 500)
   check('browser: undeclared action refused', (await tool('signet_act', { action: 'eval' })).isError === true)
 
+  // --- protocol overlay: translucent black glass docked right, with history kept across page loads
+  const ov = JSON.parse(await evalJs(`JSON.stringify((() => { const el = document.getElementById('proto-overlay'), cs = getComputedStyle(el), r = el.getBoundingClientRect(); return { position: cs.position, bg: cs.backgroundColor, rightEdge: Math.round(document.documentElement.clientWidth - r.right), full: Math.round(r.height) === innerHeight, entries: document.querySelectorAll('#proto-log > div').length, hasOffer: /OFFER signed/.test(document.getElementById('proto-log').innerText), hasVerified: /answer verified/.test(document.getElementById('proto-log').innerText) } })())`))
+  const alpha = Number((ov.bg.match(/rgba\(.*,\s*([\d.]+)\)$/) || [])[1])
+  check('browser: overlay is fixed, docked right, full height, translucent black (alpha < 1)', ov.position === 'fixed' && ov.rightEdge === 0 && ov.full && alpha > 0 && alpha < 1 && /rgba\(0, 0, 0/.test(ov.bg), JSON.stringify(ov))
+  check('browser: overlay shows the signed offer and the verified answer during signaling', ov.hasOffer && ov.hasVerified, JSON.stringify(ov))
+  await evalJs(`document.querySelector('[aria-label="dock left"]').click()`); await sleep(300)
+  check('browser: dock-left moves it to the left edge', (await evalJs(`Math.round(document.getElementById('proto-overlay').getBoundingClientRect().left)`)) === 0)
+  await evalJs(`document.querySelector('[aria-label="hide protocol log"]').click()`); await sleep(300)
+  check('browser: hide collapses it to a small tab with the entry count', (await evalJs(`!!document.querySelector('[aria-label="show protocol log"]')`)) && !(await evalJs(`!!document.getElementById('proto-overlay')`)))
+  await evalJs(`document.querySelector('[aria-label="show protocol log"]').click()`); await sleep(300)
+  const before = await evalJs(`document.querySelectorAll('#proto-log > div').length`)
+  const r0 = JSON.parse(txt(await tool('signet_open', {}))); await goto(r0.url); await sleep(3500) // a brand-new page load / session
+  const after = JSON.parse(await evalJs(`JSON.stringify({ n: document.querySelectorAll('#proto-log > div').length, sep: /new page load/.test(document.getElementById('proto-log').innerText), old: (document.getElementById('proto-log').innerText.match(/OFFER signed by this display/g) || []).length, side: Math.round(document.getElementById('proto-overlay').getBoundingClientRect().left) === 0 })`))
+  check('browser: history survives a new page load (old entries kept, separator added, dock side remembered)', after.n > before && after.sep && after.old >= 2 && after.side, JSON.stringify({ before, ...after }))
+  await evalJs(`document.querySelector('[aria-label="dock right"]').click()`)
+
   // --- chat in the real page: type in the box, click Send; then the agent answers with signet_say
   await evalJs(`(() => { const i = document.querySelector('[aria-label="chat input"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'hello from the browser'); i.dispatchEvent(new Event('input', { bubbles: true })) })()`); await sleep(200)
   await evalJs(`document.querySelector('[aria-label="send"]').click()`); await sleep(600)

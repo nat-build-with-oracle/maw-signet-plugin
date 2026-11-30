@@ -1,31 +1,77 @@
-// End-to-end proof without a browser: werift plays the display (offerer), real MCP calls go over HTTP.
+// End-to-end: real server process, real werift WebRTC, signed signaling over HTTP and over (mock) GitHub issues.
 import { spawn } from 'node:child_process'
-import { RTCPeerConnection } from 'werift'
-const PORT = 7799, B = `http://127.0.0.1:${PORT}`
-const srv = spawn('node', ['poc.mjs'], { env: { ...process.env, PORT }, stdio: ['ignore', 'pipe', 'inherit'] })
-await new Promise((r) => srv.stdout.on('data', (d) => String(d).includes('Display URL') && r()))
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { connectDisplay } from './lib/client.mjs'
+import * as github from './lib/github.mjs'
+import { openIdentity } from './lib/sign.mjs'
+import { startMockGithub } from './test/mock-github.mjs'
+
+const PORT = 7799, GH = 7798, B = `http://127.0.0.1:${PORT}`
+const dir = mkdtempSync(join(tmpdir(), 'signet-e2e-'))
+const env = { ...process.env, PORT, SIGNET_KEY_FILE: join(dir, 'agent.json'), SIGNET_AUTH_FILE: join(dir, 'authorized.json'), SIGNET_GH_API: `http://127.0.0.1:${GH}`, GITHUB_TOKEN: 'test', SIGNET_POLL_MS: '300' }
+process.env.SIGNET_GH_API = env.SIGNET_GH_API; process.env.GITHUB_TOKEN = 'test' // the test client talks to the mock too
+const mock = await startMockGithub(GH)
+const srv = spawn('node', ['server.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+let serverLog = ''; srv.stderr.on('data', (d) => (serverLog += d)); srv.stdout.on('data', (d) => (serverLog += d))
+await new Promise((r) => { const t = setInterval(() => serverLog.includes('Display URL') && (clearInterval(t), r()), 50) })
+
 let n = 0, ok = true
 const rpc = async (method, params) => (await (await fetch(B + '/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method, params }) })).json())
 const tool = async (name, args) => (await rpc('tools/call', { name, arguments: args })).result
-const check = (name, cond) => { console.log(cond ? 'PASS' : 'FAIL', name); if (!cond) ok = false }
+const json = (r) => JSON.parse(r.content[0].text)
+const check = (name, cond, extra = '') => { console.log(cond ? 'PASS' : 'FAIL', name, cond ? '' : extra); if (!cond) ok = false }
+const rejects = async (p) => { try { await p; return null } catch (e) { return e } }
+
+const state = { count: 0 }
+const page = { state: () => ({ ...state }), snapshot: () => [], act: ({ action }) => { if (action !== 'increment') throw new Error('undeclared action'); state.count++; return { ...state } }, image: () => ({ dataUrl: 'data:image/jpeg;base64,' + 'A'.repeat(40000), width: 320, height: 160 }) }
+const D = openIdentity(join(dir, 'display.json')), M = openIdentity(join(dir, 'mallory.json'))
+const open = async (a = {}) => json(await tool('signet_open', a))
+
 try {
-  check('tools/list has 6 tools', (await rpc('tools/list')).result.tools.length === 6)
-  const open = JSON.parse((await tool('display_open')).content[0].text)
-  const token = new URL(open.url).searchParams.get('t')
-  const state = { count: 0 }
-  const pc = new RTCPeerConnection({ iceServers: [] }), dc = pc.createDataChannel('mcp')
-  dc.onMessage.subscribe((raw) => { const { id, method, params } = JSON.parse(String(raw))
-    const result = method === 'act' ? (params.action === 'increment' ? { count: ++state.count } : (() => { throw 0 })()) : method === 'state' ? { ...state } : null
-    dc.send(JSON.stringify({ id, result })) })
-  await pc.setLocalDescription(await pc.createOffer())
-  const sig = (t) => fetch(B + '/signal', { method: 'POST', body: JSON.stringify({ room: open.room, token: t, offer: pc.localDescription }) })
-  const bad = await sig('wrong'); check('wrong token refused (403)', bad.status === 403)
-  const r = await sig(token); check('good token accepted', r.ok)
-  await pc.setRemoteDescription((await r.json()).answer)
-  await new Promise((res) => dc.stateChanged.subscribe((s) => s === 'open' && res()))
-  check('second use of token refused', (await sig(token)).status === 403)
-  check('act over WebRTC', JSON.parse((await tool('display_act', { action: 'increment' })).content[0].text).count === 1)
-  check('state over WebRTC', JSON.parse((await tool('display_state')).content[0].text).count === 1)
-  pc.close()
-} catch (e) { console.log('FAIL exception', e); ok = false }
-srv.kill(); process.exit(ok ? 0 : 1)
+  check('tools/list has 7 tools, all signet_*', (await rpc('tools/list')).result.tools.filter((t) => t.name.startsWith('signet_')).length === 7)
+  const who = json(await tool('signet_whoami'))
+  check('whoami reports agent key, 0 authorized', /^[0-9a-f]{64}$/.test(who.pubkey) && who.authorizedDisplays === 0)
+
+  // --- HTTP transport
+  let r = await open({ pair: true })
+  check('URL carries the agent key in the #fragment', new URL(r.url).hash.includes(`k=${who.pubkey}`))
+  let c = await connectDisplay(r.url, D, page)
+  check('pairing enrolls the display key', JSON.parse(readFileSync(env.SIGNET_AUTH_FILE, 'utf8'))[0]?.pubkey === D.pubkey)
+  check('act over signed WebRTC', json(await tool('signet_act', { action: 'increment' })).count === 1)
+  check('state over signed WebRTC', json(await tool('signet_state')).count === 1)
+  const img = await tool('signet_image'); check('image reassembled from chunks', img.content[0].type === 'image' && img.content[0].data.length === 40000)
+  check('undeclared action refused by the page', (await tool('signet_act', { action: 'eval' })).isError === true)
+  c.close(); await new Promise((r) => setTimeout(r, 300))
+
+  r = await open() // no pairing now
+  c = await connectDisplay(r.url, D, page); check('authorized display reconnects without pairing', true); c.close(); await new Promise((r) => setTimeout(r, 300))
+
+  r = await open()
+  let e = await rejects(connectDisplay(r.url, M, page)); check('unauthorized key refused', e?.code === 'unauthorized', e?.message)
+  r = await open()
+  e = await rejects(connectDisplay(r.url.replace(/t=[0-9a-f]+/, 't=' + 'f'.repeat(32)), D, page)); check('wrong room token refused (403)', e?.status === 403)
+  r = await open()
+  e = await rejects(connectDisplay(r.url, D, page, { agentKey: 'b'.repeat(64) })); check('display refuses an answer not signed by the pinned agent key', e?.code === 'agent_mismatch', e?.message)
+  r = await open()
+  c = await connectDisplay(r.url, D, page)
+  e = await rejects(connectDisplay(r.url, D, page)); check('room is single-use (replay of a spent room refused)', e?.status === 403 && e?.code === 'used', e?.message)
+  c.close(); await new Promise((r) => setTimeout(r, 300))
+
+  // --- GitHub issue transport (mock API)
+  r = await open({ transport: 'github', repo: 'o/r' })
+  check('github room made an issue, URL has sealed key', r.transport === 'github' && mock.issues.size === 1 && new URL(r.url).hash.includes('&e='))
+  c = await connectDisplay(r.url, D, page); check('act over GitHub-signaled WebRTC', json(await tool('signet_act', { action: 'increment', room: r.room })).count === 2)
+  const comments = mock.issues.get(1).comments
+  check('issue comments are sealed (no SDP in the clear)', comments.length === 2 && comments.every((x) => x.body.startsWith('signet:v1:') && !x.body.includes('v=0')))
+  c.close(); await new Promise((r) => setTimeout(r, 500))
+  check('issue closed when the room closes', mock.issues.get(1).state === 'closed')
+
+  r = await open({ transport: 'github', repo: 'o/r' })
+  await github.postComment('o/r', 2, 'hello, I am a stranger'); await github.postComment('o/r', 2, github.seal({ t: 'offer', junk: 1 }, github.newRoomKey()))
+  e = await rejects(connectDisplay(r.url, M, page, { timeoutMs: 2500 })); check('github: unauthorized key gets no answer', /timed out/.test(e?.message), e?.message)
+  check('github: server survived junk comments', json(await tool('signet_list')).length >= 1)
+} catch (err) { console.log('FAIL exception', err); ok = false }
+console.log(ok ? 'ALL PASSED' : 'FAILURES'); if (!ok) console.log(serverLog.split('\n').slice(-15).join('\n'))
+srv.kill(); mock.close(); process.exit(ok ? 0 : 1)

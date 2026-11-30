@@ -1,97 +1,95 @@
-# maw-display-plugin
+# maw-signet-plugin
 
-`maw display`: an AI agent reads and controls a web page over a WebRTC DataChannel, through MCP tools.
+`maw signet`: signed trust between an AI agent and a screen. The agent reads and controls a web page
+through MCP tools over a WebRTC DataChannel, and every connection is Ed25519-signed in both directions.
 One process, one dependency (`werift`), no cloud account, no database.
 
 ## Install
 
 ```
-maw plugin install nat-build-with-oracle/webrtc-mcp-poc
-maw display --help
+maw plugin install nat-build-with-oracle/maw-signet-plugin
+maw signet --help
 ```
 
-Update: `maw plugin update display`
+Update: `maw plugin update signet`
 
 ## Quick start
 
 ```bash
-maw display start                      # prints the MCP endpoint and a one-time display URL
-# open that URL in any browser tab: the bar turns green ("agent connected")
-maw display state                      # page state + the actions the page declares
-maw display act increment
-maw display act setTheme '{"theme":"night"}'
-maw display image --out frame.jpg
+maw signet start                        # makes the agent key on first run; prints the MCP endpoint and a one-time URL
+# open that URL in any browser tab; first run it PAIRS the browser's key, then the bar turns green
+maw signet state                        # page state + the actions the page declares
+maw signet act increment
+maw signet act setTheme '{"theme":"night"}'
+maw signet image --out frame.jpg
 ```
 
-Use it from an MCP client too: `claude mcp add --transport http display http://127.0.0.1:7788/mcp`.
+As an MCP server for an agent: `claude mcp add --transport http signet http://127.0.0.1:7788/mcp`.
 
 | Command | What it does |
 |---|---|
 | `start [--host H] [--port P]` | run the server |
-| `open` / `list` | new one-time room URL / rooms and connection state |
-| `state` / `snapshot` / `image` | read the page: JSON state, ref tree, one JPEG frame |
-| `act <action> [json]` | run a page-declared action (no eval, no raw clicks) |
-| `tools` / `call <tool> '<json>'` | list or raw-call any MCP tool |
-| `test` | end-to-end check, no browser |
+| `open [--pair] [--github OWNER/REPO]` | new room URL; `--pair` enrolls one new display key; `--github` signals through an issue |
+| `whoami` / `list` | agent key / rooms and verified displays |
+| `state` / `snapshot` / `image` / `act <action> [json]` | read and drive the page |
+| `join <url>` | be a headless display for another agent's URL |
+| `key new\|address\|sign\|verify` | the Ed25519 identity (`chmod 600`), sign and verify by hand |
+| `authorize <pubkey> [label]` / `revoke` / `authorized` | the displays this agent trusts, like `authorized_keys` |
+| `tools` / `call <tool> '<json>'` / `test` | list or raw-call MCP tools; run the test suites |
+
+## How the trust works
+
+```
+display (browser)                                         agent (this process)
+  key in IndexedDB, non-extractable                         key in ~/.config/signet/identity.json
+  pins the agent key from the URL #fragment                 authorized.json = the displays it trusts
+
+  signs  signet:offer:<room>:<sha256(sdp)>:<nonce>:<time> ───────────────►  checks: signature, 5-min window,
+                                                                             nonce unseen, key authorized
+  checks: signature by the PINNED agent key, answers THIS nonce  ◄───────────  signs  signet:answer:<room>:<sha256(sdp)>:<offer nonce>:<time>
+```
+
+- **Purpose prefix.** The purpose (`offer`, `answer`) is part of the signed bytes, so an offer signature is never valid as an answer.
+- **SDP hash.** The SDP carries the DTLS fingerprint. Signing its hash binds the signature to the actual WebRTC connection, so a man in the middle cannot swap in their own.
+- **Replay.** A 5-minute window, a nonce cache, and a single-use room.
+- **Pairing.** A new display key is accepted only into a room opened with `--pair` (the human is present with the URL). Anything else must already be in `authorized.json`.
+- **Page actions.** The page declares its own actions. Anything else is refused: no eval, no raw clicks. The page shows who is connected and has a Stop button.
+- **Key format** is [herdr-federation](https://github.com/Soul-Brews-Studio/herdr-federation)'s: raw 32-byte public key as hex, base64url signatures, fingerprint = first 16 hex chars. Its `verify()` accepts our signatures and ours accepts its (checked in both directions), so one fleet identity serves both.
+
+## Signaling over GitHub issues (no server of ours)
+
+`maw signet open --github owner/repo` makes an issue and puts its number and a random room key in the URL `#fragment`.
+The offer and answer travel as issue comments, sealed with AES-256-GCM under that key, so a public repo shows
+nothing readable and strangers' comments fail to decrypt and are ignored. They are also signed, so a comment that
+does decrypt still has to come from an authorized key. The issue closes when the room closes. After signaling,
+the data moves peer to peer. The display needs a GitHub token once (fine-grained, Issues: write on that repo;
+the page asks and keeps it in `localStorage`); the agent uses `GITHUB_TOKEN` or `gh auth token`.
+Polling uses ETags, so unchanged polls do not count against the rate limit.
 
 ## Configuration
 
 | Env | Default | Meaning |
 |---|---|---|
-| `DISPLAY_MCP_URL` | `http://127.0.0.1:7788` | server the CLI talks to |
-| `HOST` / `PORT` | `127.0.0.1` / `7788` | server bind (`start --host/--port` sets them) |
-
-An AI agent reads and controls a web page over a WebRTC DataChannel, through MCP tools.
-One process, one dependency (`werift`), no cloud account, no database.
-
-```
-agent (Claude Code) --MCP over HTTP--> poc.mjs --WebRTC DataChannel (P2P, DTLS)--> display page (any browser tab)
-                                         |  also serves the page and the one-shot signaling POST
-```
-
-## Tools
-
-| Tool | What it does |
-|---|---|
-| `display_open` | new room, returns a one-time URL (5 min) |
-| `display_list` | rooms and connection state |
-| `display_state` | page state as JSON plus the actions the page declares |
-| `display_snapshot` | accessibility-style tree with refs |
-| `display_image` | one JPEG frame of the canvas, in 16 KB chunks |
-| `display_act` | run a page-declared action (no eval, no raw clicks) |
-
-## Security model
-
-- The token in the URL is single-use and expires in 5 minutes; the page strips it from the address bar after use.
-- The page declares its own actions. Anything else is refused (`undeclared action`).
-- The display shows "agent connected" and a Stop button.
-- Server binds `127.0.0.1` by default. For other devices set `HOST` to a tailnet address.
-  There is no auth beyond the room token, so do not bind a public address.
-
-## Where to host the signaling (free, no Cloudflare)
-
-Signaling is one `POST /signal`, so any host that runs Node works:
-
-- **Your own box on the tailnet (default choice):** `HOST=<tailscale-ip> npm start`, or `tailscale serve 7788`. Phones and TVs on the tailnet open the URL. Free, private.
-- **Any free Node host** (Fly.io, Render, a spare VM). Same code, no changes.
-- **No server at all:** swap `/signal` for copy-paste or QR of the SDP blobs. Not built here.
-
-Without TURN, a display and the agent must reach each other directly (same LAN or tailnet).
-Add `iceServers` in `poc.mjs` and `display.html` for STUN/TURN.
+| `SIGNET_KEY_FILE` | `~/.config/signet/identity.json` | the agent's Ed25519 identity |
+| `SIGNET_AUTH_FILE` | `~/.config/signet/authorized.json` | trusted display keys |
+| `SIGNET_URL` | `http://127.0.0.1:7788` | server the CLI talks to |
+| `HOST` / `PORT` | `127.0.0.1` / `7788` | server bind |
+| `SIGNET_GH_API` / `SIGNET_POLL_MS` | GitHub / `2000` | GitHub API base, poll interval |
 
 ## Notes
 
-It is a POC.
-
-- Non-trickle ICE, one DataChannel, JSON only.
-- Image is a canvas capture of the demo page, not a full-page screenshot.
-- Rooms live in memory and vanish on restart.
+- Bind `127.0.0.1` or a tailnet address (`HOST=<tailscale-ip>`). Do not bind a public address: the room token plus signatures are the only gates.
+- No TURN: the display and agent must reach each other directly (same LAN or tailnet). Add `iceServers` in `server.mjs` and `display.html` for STUN/TURN.
+- The page loads React, Tailwind and Lucide from CDNs (no build step). Pin or vendor them for offline use.
+- WebCrypto Ed25519 needs Chrome 137+, Safari 17+ or Firefox 129+.
+- A stolen agent key file is a stolen identity: keep it `chmod 600`, and `revoke` a lost display.
+- It is a POC: non-trickle ICE, one DataChannel, JSON only, rooms live in memory.
 
 ## Development
 
 ```bash
-git clone https://github.com/nat-build-with-oracle/webrtc-mcp-poc && cd webrtc-mcp-poc
+git clone https://github.com/nat-build-with-oracle/maw-signet-plugin && cd maw-signet-plugin
 npm install
-npm test            # token rules + act/state over WebRTC, no browser
-npm start           # same server as `maw display start`
+npm test     # unit (signing) + end-to-end (HTTP and mock GitHub) + real-Chrome (skips without Chrome)
+npm start
 ```

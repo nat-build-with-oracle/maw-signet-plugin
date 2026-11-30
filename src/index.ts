@@ -1,48 +1,64 @@
-// maw display: wraps webrtc-mcp-poc. `start` runs the server (poc.mjs); every other
-// subcommand is one MCP tool call against a running server, so a shell, a script or an
-// agent without MCP configured can drive the same display.
+// maw signet: signed trust between an AI agent and a screen.
+//   start / open / state / act / image ...  drive the local server (poc: server.mjs) over its MCP endpoint
+//   key / authorize / revoke / authorized   manage the Ed25519 identity and the list of displays it trusts
+//   join <url>                              be a display yourself, headless: one agent as another's screen
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+// @ts-ignore plain ESM, shared with the server
+import { defaultKeyFile, fingerprint, openIdentity, sign, verify } from "../lib/sign.mjs";
+// @ts-ignore
+import { authorize, defaultAuthFile, listAuthorized, revoke } from "../lib/authorized.mjs";
 
 type InvokeContext = { source: "cli" | string; args: string[] };
 type PluginResult = { ok: boolean; output?: string; error?: string };
 
 const ROOT = resolve(import.meta.dir, "..");
-const URL_ = (process.env.DISPLAY_MCP_URL || "http://127.0.0.1:7788").replace(/\/$/, "");
+const URL_ = (process.env.SIGNET_URL || process.env.DISPLAY_MCP_URL || "http://127.0.0.1:7788").replace(/\/$/, "");
 
-const HELP = `maw display: an agent reads and controls a web page over WebRTC
+const HELP = `maw signet: signed trust between an AI agent and a screen
 
-  maw display start [--host H] [--port P]   run the server (prints MCP endpoint + one-time URL)
-  maw display open                          new room, prints a one-time URL to open in a browser
-  maw display list                          rooms and whether a display is connected
-  maw display state    [--room R]           page state as JSON + declared actions
-  maw display snapshot [--room R]           accessibility-style tree with refs
-  maw display image    [--room R] [--out F] one JPEG frame (default ./display.jpg)
-  maw display act <action> ['{"k":"v"}'] [--room R]   run a page-declared action
-  maw display tools                         list MCP tools
-  maw display call <tool> '<json>'          any tool, raw
-  maw display test                          end-to-end check, no browser
+  maw signet start [--host H] [--port P]    run the server (agent key + MCP endpoint + one-time URL)
+  maw signet open [--pair] [--github OWNER/REPO]
+                                            new room URL. --pair enrolls ONE new display key (human present).
+                                            --github signals through an issue in that repo, not HTTP.
+  maw signet whoami                         this agent's public key + fingerprint
+  maw signet list                           rooms, and whether a verified display is connected
+  maw signet state|snapshot [--room R]      read the page (JSON state / ref tree)
+  maw signet image [--room R] [--out F]     one JPEG frame (default ./signet.jpg)
+  maw signet act <action> ['{json}'] [--room R]   run a page-declared action
+  maw signet join <url> [--key FILE]        be a headless display for another agent's URL
 
-  Server URL: DISPLAY_MCP_URL (default http://127.0.0.1:7788)`;
+  maw signet key new [--file F]             create the Ed25519 identity (chmod 600)
+  maw signet key address                    public key (64 hex) + fingerprint
+  maw signet key sign <message>             base64url signature
+  maw signet key verify <pubkey> <message> <sig>
+  maw signet authorize <pubkey> [label]     trust a display key (like authorized_keys)
+  maw signet revoke <pubkey|prefix>         stop trusting it
+  maw signet authorized                     list trusted display keys
+
+  maw signet tools | call <tool> '<json>' | test
+
+  Files: SIGNET_KEY_FILE (${defaultKeyFile()}), SIGNET_AUTH_FILE (${defaultAuthFile()})
+  Server: SIGNET_URL (default http://127.0.0.1:7788)
+  Key format = herdr-federation's: raw ed25519 pubkey as hex, base64url signatures.`;
 
 const fail = (error: string): PluginResult => ({ ok: false, error });
 
 async function rpc(method: string, params?: unknown) {
-  const r = await fetch(`${URL_}/mcp`, {
-    method: "POST",
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
+  const r = await fetch(`${URL_}/mcp`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   const j: any = await r.json();
   if (j.error) throw new Error(j.error.message);
   return j.result;
 }
 
-export function flags(args: string[]) {
+export function flags(args: string[], boolean: string[] = ["pair"]) {
   const pos: string[] = [];
   const f: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
-    if (args[i].startsWith("--")) f[args[i].slice(2)] = args[++i] ?? "";
-    else pos.push(args[i]);
+    if (args[i].startsWith("--")) {
+      const k = args[i].slice(2);
+      f[k] = boolean.includes(k) ? "1" : args[++i] ?? "";
+    } else pos.push(args[i]);
   }
   return { pos, f };
 }
@@ -52,8 +68,8 @@ async function tool(name: string, a: Record<string, unknown>, outFile?: string):
   const parts: string[] = [];
   for (const c of res.content || []) {
     if (c.type === "image") {
-      writeFileSync(outFile || "display.jpg", Buffer.from(c.data, "base64"));
-      parts.push(`saved ${outFile || "display.jpg"}`);
+      writeFileSync(outFile || "signet.jpg", Buffer.from(c.data, "base64"));
+      parts.push(`saved ${outFile || "signet.jpg"}`);
     } else parts.push(c.text);
   }
   return { ok: !res.isError, output: res.isError ? undefined : parts.join("\n"), error: res.isError ? parts.join("\n") : undefined };
@@ -64,12 +80,45 @@ async function run(cmd: string, args: string[], env: Record<string, string> = {}
   return await p.exited;
 }
 
+function keyCmd(sub: string | undefined, pos: string[], f: Record<string, string>): PluginResult {
+  const file = f.file || defaultKeyFile();
+  if (sub === "new") {
+    if (existsSync(file)) return fail(`identity already exists at ${file}; refusing to overwrite (move it first)`);
+    const id = openIdentity(file);
+    return { ok: true, output: `created ${id.path} (chmod 600)\npubkey      ${id.pubkey}\nfingerprint ${fingerprint(id.pubkey)}` };
+  }
+  const id = openIdentity(file, { create: false });
+  if (sub === "address") return { ok: true, output: `${id.pubkey}\nfingerprint ${fingerprint(id.pubkey)}` };
+  if (sub === "sign") return pos[0] ? { ok: true, output: sign(id, pos.join(" ")) } : fail("usage: maw signet key sign <message>");
+  if (sub === "verify") {
+    const [pub, msg, sig] = pos;
+    if (!pub || !msg || !sig) return fail("usage: maw signet key verify <pubkey> <message> <sig>");
+    return verify(msg, sig, pub) ? { ok: true, output: "valid" } : fail("INVALID");
+  }
+  return fail("usage: maw signet key new|address|sign|verify");
+}
+
 export async function handler(ctx: InvokeContext): Promise<PluginResult> {
   const [sub, ...rest] = ctx.args;
   if (!sub || sub === "help" || sub === "--help") return { ok: true, output: HELP };
   const { pos, f } = flags(rest);
   const room = f.room ? { room: f.room } : {};
   try {
+    if (sub === "key") return keyCmd(pos[0], pos.slice(1), f);
+    if (sub === "authorize") {
+      if (!pos[0]) return fail("usage: maw signet authorize <pubkey> [label]");
+      const r = authorize(pos[0], pos.slice(1).join(" "));
+      return { ok: true, output: r.added ? `authorized ${fingerprint(pos[0])}` : "already authorized" };
+    }
+    if (sub === "revoke") {
+      if (!pos[0]) return fail("usage: maw signet revoke <pubkey|prefix>");
+      const r = revoke(pos[0]);
+      return r.removed ? { ok: true, output: `revoked ${r.removed}` } : fail("no matching key");
+    }
+    if (sub === "authorized") {
+      const l = listAuthorized();
+      return { ok: true, output: l.length ? l.map((e: any) => `${fingerprint(e.pubkey)}  ${e.pubkey}  ${e.label || ""}`).join("\n") : "none" };
+    }
     if (sub === "start") {
       if (!existsSync(join(ROOT, "node_modules", "werift"))) {
         console.error("first run: installing werift (npm ci)");
@@ -78,28 +127,38 @@ export async function handler(ctx: InvokeContext): Promise<PluginResult> {
       const env: Record<string, string> = {};
       if (f.host) env.HOST = f.host;
       if (f.port) env.PORT = f.port;
-      const code = await run("node", ["poc.mjs"], env);
+      const code = await run("node", ["server.mjs"], env);
       return code === 0 ? { ok: true } : fail(`server exited ${code}`);
     }
-    if (sub === "test") return (await run("node", ["test.mjs"])) === 0 ? { ok: true, output: "all passed" } : fail("test failed");
-    if (sub === "open") return await tool("display_open", {});
-    if (sub === "list") return await tool("display_list", {});
-    if (sub === "state") return await tool("display_state", room);
-    if (sub === "snapshot") return await tool("display_snapshot", room);
-    if (sub === "image") return await tool("display_image", room, f.out);
+    if (sub === "join") {
+      if (!pos[0]) return fail("usage: maw signet join <url> [--key FILE]");
+      const code = await run("node", ["lib/join.mjs", pos[0]], f.key ? { SIGNET_KEY_FILE: f.key } : {});
+      return code === 0 ? { ok: true } : fail(`join exited ${code}`);
+    }
+    if (sub === "test") {
+      const a = await run("node", ["test.sign.mjs"]);
+      const b = a === 0 ? await run("node", ["test.mjs"]) : a;
+      return b === 0 ? { ok: true, output: "all passed" } : fail("test failed");
+    }
+    if (sub === "open") return await tool("signet_open", { pair: !!f.pair, ...(f.github ? { transport: "github", repo: f.github } : {}) });
+    if (sub === "whoami") return await tool("signet_whoami", {});
+    if (sub === "list") return await tool("signet_list", {});
+    if (sub === "state") return await tool("signet_state", room);
+    if (sub === "snapshot") return await tool("signet_snapshot", room);
+    if (sub === "image") return await tool("signet_image", room, f.out);
     if (sub === "act") {
-      if (!pos[0]) return fail("usage: maw display act <action> ['{json args}']");
-      return await tool("display_act", { ...room, action: pos[0], args: pos[1] ? JSON.parse(pos[1]) : {} });
+      if (!pos[0]) return fail("usage: maw signet act <action> ['{json args}']");
+      return await tool("signet_act", { ...room, action: pos[0], args: pos[1] ? JSON.parse(pos[1]) : {} });
     }
     if (sub === "tools") return { ok: true, output: (await rpc("tools/list")).tools.map((t: any) => `${t.name}: ${t.description}`).join("\n") };
     if (sub === "call") {
-      if (!pos[0]) return fail("usage: maw display call <tool> '<json>'");
+      if (!pos[0]) return fail("usage: maw signet call <tool> '<json>'");
       return await tool(pos[0], pos[1] ? JSON.parse(pos[1]) : {}, f.out);
     }
     return fail(`unknown subcommand ${sub}\n\n${HELP}`);
   } catch (e) {
     const m = (e as Error).message;
-    return fail(/fetch failed|Unable to connect|ECONNREFUSED/.test(m) ? `no server at ${URL_}: run \`maw display start\`` : m);
+    return fail(/fetch failed|Unable to connect|ECONNREFUSED/.test(m) ? `no server at ${URL_}: run \`maw signet start\`` : m);
   }
 }
 

@@ -1,0 +1,64 @@
+// Real Chrome as the display (React + Tailwind page, WebCrypto Ed25519), both transports. Skips if Chrome is absent.
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { startMockGithub } from './mock-github.mjs'
+
+const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(existsSync)
+if (!CHROME) { console.log('SKIP no chrome found (set CHROME=...)'); process.exit(0) }
+const PORT = 7797, GH = 7796, DBG = 9340, B = `http://127.0.0.1:${PORT}`
+const dir = mkdtempSync(join(tmpdir(), 'signet-br-'))
+const env = { ...process.env, PORT, SIGNET_KEY_FILE: join(dir, 'agent.json'), SIGNET_AUTH_FILE: join(dir, 'auth.json'), SIGNET_GH_API: `http://127.0.0.1:${GH}`, GITHUB_TOKEN: 'test', SIGNET_POLL_MS: '300' }
+const mock = await startMockGithub(GH)
+const srv = spawn('node', ['server.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+let out = ''; srv.stdout.on('data', (d) => (out += d)); srv.stderr.on('data', (d) => (out += d))
+await new Promise((r) => { const t = setInterval(() => out.includes('Display URL') && (clearInterval(t), r()), 50) })
+const first = out.match(/Display URL\s*:\s*(\S+)/)[1]
+const chrome = spawn(CHROME, ['--headless=new', '--disable-gpu', `--user-data-dir=${join(dir, 'prof')}`, `--remote-debugging-port=${DBG}`, 'about:blank'], { stdio: 'ignore' })
+
+let ok = true, n = 0
+const check = (name, cond, x = '') => { console.log(cond ? 'PASS' : 'FAIL', name, cond ? '' : x); if (!cond) ok = false }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const tool = async (name, args) => (await (await fetch(B + '/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }) })).json()).result
+const txt = (r) => r.content[0].text
+for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${DBG}/json`); break } catch { await sleep(200) } }
+
+const target = (await (await fetch(`http://127.0.0.1:${DBG}/json`)).json()).find((x) => x.type === 'page')
+const ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r))
+const pend = new Map(); let id = 0
+ws.onmessage = (e) => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); }
+const cdp = (method, params = {}) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })) })
+const evalJs = async (expr) => (await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result.result.value
+const goto = async (url) => { await cdp('Page.navigate', { url }); await sleep(2500) }
+const status = () => evalJs(`document.querySelector('.text-white .font-medium')?.textContent || document.body.innerText.slice(0,120)`)
+
+try {
+  // --- HTTP transport, pairing a brand-new browser key
+  await goto(first); await sleep(3000)
+  check('browser: React page renders and pairs (HTTP)', /connected/.test(await status()), await status())
+  const list = JSON.parse(txt(await tool('signet_list', {})))
+  check('browser: server sees a verified display', list.some((r) => r.connected && r.pairing))
+  check('browser: agent act changes the React page', JSON.parse(txt(await tool('signet_act', { action: 'increment' }))).count === 1 && (await evalJs(`document.getElementById('count').textContent`)) === '1')
+  const snap = JSON.parse(txt(await tool('signet_snapshot', {})))
+  check('browser: snapshot has labelled refs', snap.some((e) => e.text === 'increment'))
+  const img = await tool('signet_image', {}); check('browser: canvas JPEG returned', img.content[0].type === 'image' && img.content[0].data.length > 500)
+  check('browser: undeclared action refused', (await tool('signet_act', { action: 'eval' })).isError === true)
+
+  // --- GitHub transport: the paired browser key is already authorized, so no pairing
+  const r = JSON.parse(txt(await tool('signet_open', { transport: 'github', repo: 'o/r' })))
+  await goto(`${B}/d/none#k=${'a'.repeat(64)}`) // same origin: seed localStorage, then load the real room URL
+  await evalJs(`localStorage.setItem('signet.gh','test'); localStorage.setItem('signet.gh.api','http://127.0.0.1:${GH}')`)
+  await goto(r.url); await sleep(4000)
+  check('browser: connects through GitHub issue signaling', /connected/.test(await status()), await status())
+  check('browser: act over GitHub-signaled channel', JSON.parse(txt(await tool('signet_act', { action: 'increment', room: r.room }))).count >= 1)
+  const cs = mock.issues.get(1).comments
+  check('browser: issue comments are sealed', cs.length === 2 && cs.every((c) => c.body.startsWith('signet:v1:') && !c.body.includes('v=0')))
+
+  // --- a link with the wrong agent key must be refused by the page itself
+  const r2 = JSON.parse(txt(await tool('signet_open', {})))
+  await goto(r2.url.replace(/#k=[0-9a-f]{64}/, '#k=' + 'b'.repeat(64))); await sleep(2500)
+  check('browser: page refuses an answer not signed by the pinned key', /REFUSED/.test(await status()), await status())
+} catch (e) { console.log('FAIL exception', e); ok = false }
+console.log(ok ? 'ALL PASSED' : 'FAILURES'); if (!ok) console.log(out.split('\n').slice(-12).join('\n'))
+chrome.kill(); srv.kill(); mock.close(); process.exit(ok ? 0 : 1)

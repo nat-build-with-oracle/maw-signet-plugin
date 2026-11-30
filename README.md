@@ -32,10 +32,21 @@ As an MCP server for an agent: `claude mcp add --transport http signet http://12
 | `open [--pair] [--github OWNER/REPO]` | new room URL; `--pair` enrolls one new display key; `--github` signals through an issue |
 | `whoami` / `list` | agent key / rooms and verified displays |
 | `state` / `snapshot` / `image` / `act <action> [json]` | read and drive the page |
-| `join <url>` | be a headless display for another agent's URL |
+| `say <text>` / `inbox [--wait S] [--follow]` | chat: talk to the person at the display / read what they typed |
+| `join <url>` | be a headless display for another agent's URL (stdin lines are sent as chat) |
 | `key new\|address\|sign\|verify` | the Ed25519 identity (`chmod 600`), sign and verify by hand |
 | `authorize <pubkey> [label]` / `revoke` / `authorized` | the displays this agent trusts, like `authorized_keys` |
 | `tools` / `call <tool> '<json>'` / `test` | list or raw-call MCP tools; run the test suites |
+
+## Chat
+
+The page has a chat box. The person types, the message is pushed over the signed DataChannel into the agent's inbox
+(`maw signet inbox`, MCP `signet_inbox`), tagged with the fingerprint of the display key the channel verified. The agent
+answers with `maw signet say` (MCP `signet_say`), which appears in the box. `maw signet inbox --follow` prints one line
+per message as it arrives, so a Monitor can wake an agent on each one.
+
+The signature proves **which display** sent a message, not that its text is safe to obey: treat chat text as untrusted
+input, like any user message. Messages are capped at 4000 characters and 100 unread.
 
 ## How the trust works
 

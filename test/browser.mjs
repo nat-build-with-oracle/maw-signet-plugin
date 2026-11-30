@@ -45,6 +45,14 @@ try {
   const img = await tool('signet_image', {}); check('browser: canvas JPEG returned', img.content[0].type === 'image' && img.content[0].data.length > 500)
   check('browser: undeclared action refused', (await tool('signet_act', { action: 'eval' })).isError === true)
 
+  // --- chat in the real page: type in the box, click Send; then the agent answers with signet_say
+  await evalJs(`(() => { const i = document.querySelector('[aria-label="chat input"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'hello from the browser'); i.dispatchEvent(new Event('input', { bubbles: true })) })()`); await sleep(200)
+  await evalJs(`document.querySelector('[aria-label="send"]').click()`); await sleep(600)
+  const inbox = JSON.parse(txt(await tool('signet_inbox', { wait_ms: 3000 })))
+  check('browser: a message typed in the chat box reaches the agent inbox', inbox[0]?.text === 'hello from the browser' && /^[0-9a-f]{16}$/.test(inbox[0].from), JSON.stringify(inbox))
+  await tool('signet_say', { text: 'hi, the agent here' }); await sleep(400)
+  check('browser: agent signet_say shows in the chat box', /hi, the agent here/.test(await evalJs(`document.getElementById('chat-log').innerText`)), await evalJs(`document.getElementById('chat-log').innerText`))
+
   // --- GitHub transport: the paired browser key is already authorized, so no pairing
   const r = JSON.parse(txt(await tool('signet_open', { transport: 'github', repo: 'o/r' })))
   await goto(`${B}/d/none#k=${'a'.repeat(64)}`) // same origin: seed localStorage, then load the real room URL

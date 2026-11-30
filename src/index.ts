@@ -26,7 +26,11 @@ const HELP = `maw signet: signed trust between an AI agent and a screen
   maw signet state|snapshot [--room R]      read the page (JSON state / ref tree)
   maw signet image [--room R] [--out F]     one JPEG frame (default ./signet.jpg)
   maw signet act <action> ['{json}'] [--room R]   run a page-declared action
-  maw signet join <url> [--key FILE]        be a headless display for another agent's URL
+  maw signet say <text> [--room R]          chat: send a message to the person at the display
+  maw signet inbox [--wait S] [--follow] [--room R]
+                                            chat: read what they typed (--follow prints each message as it
+                                            arrives, one line each: good for a Monitor)
+  maw signet join <url> [--key FILE]        be a headless display; stdin lines are sent as chat messages
 
   maw signet key new [--file F]             create the Ed25519 identity (chmod 600)
   maw signet key address                    public key (64 hex) + fingerprint
@@ -51,7 +55,7 @@ async function rpc(method: string, params?: unknown) {
   return j.result;
 }
 
-export function flags(args: string[], boolean: string[] = ["pair"]) {
+export function flags(args: string[], boolean: string[] = ["pair", "follow"]) {
   const pos: string[] = [];
   const f: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
@@ -139,6 +143,20 @@ export async function handler(ctx: InvokeContext): Promise<PluginResult> {
       const a = await run("node", ["test.sign.mjs"]);
       const b = a === 0 ? await run("node", ["test.mjs"]) : a;
       return b === 0 ? { ok: true, output: "all passed" } : fail("test failed");
+    }
+    if (sub === "say") {
+      if (!pos.length) return fail("usage: maw signet say <text>");
+      return await tool("signet_say", { ...room, text: pos.join(" ") });
+    }
+    if (sub === "inbox") {
+      const wait = Math.min(Number(f.wait || 0), 25) * 1000;
+      if (!f.follow) return await tool("signet_inbox", { ...room, wait_ms: wait });
+      for (;;) { // follow: one line per message, forever (stop with Ctrl-C / by killing the Monitor)
+        const res = await rpc("tools/call", { name: "signet_inbox", arguments: { ...room, wait_ms: 20000 } });
+        if (res.isError) { console.error(res.content?.[0]?.text); await new Promise((r) => setTimeout(r, 3000)); continue; }
+        const t = res.content?.[0]?.text || "";
+        if (t.startsWith("[")) for (const m of JSON.parse(t)) console.log(`${m.at.slice(11, 19)} ${m.from}: ${m.text.replace(/\s+/g, " ")}`);
+      }
     }
     if (sub === "open") return await tool("signet_open", { pair: !!f.pair, ...(f.github ? { transport: "github", repo: f.github } : {}) });
     if (sub === "whoami") return await tool("signet_whoami", {});

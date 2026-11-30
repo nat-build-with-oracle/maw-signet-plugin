@@ -25,12 +25,13 @@ const check = (name, cond, extra = '') => { console.log(cond ? 'PASS' : 'FAIL', 
 const rejects = async (p) => { try { await p; return null } catch (e) { return e } }
 
 const state = { count: 0 }
-const page = { state: () => ({ ...state }), snapshot: () => [], act: ({ action }) => { if (action !== 'increment') throw new Error('undeclared action'); state.count++; return { ...state } }, image: () => ({ dataUrl: 'data:image/jpeg;base64,' + 'A'.repeat(40000), width: 320, height: 160 }) }
+const said = []
+const page = { state: () => ({ ...state }), snapshot: () => [], act: ({ action, args }) => { if (action === 'say') { said.push(args.text); return { ok: true } } if (action !== 'increment') throw new Error('undeclared action'); state.count++; return { ...state } }, image: () => ({ dataUrl: 'data:image/jpeg;base64,' + 'A'.repeat(40000), width: 320, height: 160 }) }
 const D = openIdentity(join(dir, 'display.json')), M = openIdentity(join(dir, 'mallory.json'))
 const open = async (a = {}) => json(await tool('signet_open', a))
 
 try {
-  check('tools/list has 7 tools, all signet_*', (await rpc('tools/list')).result.tools.filter((t) => t.name.startsWith('signet_')).length === 7)
+  check('tools/list has 9 tools, all signet_*', (await rpc('tools/list')).result.tools.filter((t) => t.name.startsWith('signet_')).length === 9)
   const who = json(await tool('signet_whoami'))
   check('whoami reports agent key, 0 authorized', /^[0-9a-f]{64}$/.test(who.pubkey) && who.authorizedDisplays === 0)
 
@@ -43,6 +44,18 @@ try {
   check('state over signed WebRTC', json(await tool('signet_state')).count === 1)
   const img = await tool('signet_image'); check('image reassembled from chunks', img.content[0].type === 'image' && img.content[0].data.length === 40000)
   check('undeclared action refused by the page', (await tool('signet_act', { action: 'eval' })).isError === true)
+
+  // --- chat: display -> agent (pushed, with the verified key fingerprint) and agent -> display (act say)
+  const dfp = D.pubkey.slice(0, 16), chatSend = (o) => c.dc.send(JSON.stringify(o))
+  chatSend({ event: 'chat', text: 'hello agent' }); await new Promise((r) => setTimeout(r, 300))
+  let inbox = json(await tool('signet_inbox', {}))
+  check('chat: display message reaches the agent inbox, tagged with the verified display key', inbox.length === 1 && inbox[0].text === 'hello agent' && inbox[0].from === dfp, JSON.stringify(inbox))
+  check('chat: inbox is cleared after reading', (await tool('signet_inbox', {})).content[0].text === 'no new messages')
+  const t0 = Date.now(); const waiting = tool('signet_inbox', { wait_ms: 8000 }); await new Promise((r) => setTimeout(r, 400)); chatSend({ event: 'chat', text: 'wake up' })
+  inbox = json(await waiting); check('chat: inbox wait_ms returns as soon as a message arrives', inbox[0]?.text === 'wake up' && Date.now() - t0 < 3000, `${Date.now() - t0} ms`)
+  chatSend({ event: 'chat', text: 7 }); chatSend({ event: 'chat', text: '   ' }); chatSend({ event: 'chat', text: 'x'.repeat(9000) }); await new Promise((r) => setTimeout(r, 300))
+  inbox = json(await tool('signet_inbox', {})); check('chat: non-string and blank messages ignored, oversize truncated to 4000', inbox.length === 1 && inbox[0].text.length === 4000, `${inbox.length} msgs, ${inbox[0]?.text.length} chars`)
+  await tool('signet_say', { text: 'hello person' }); check('chat: signet_say reaches the display as an act', said.at(-1) === 'hello person', JSON.stringify(said))
   c.close(); await new Promise((r) => setTimeout(r, 300))
 
   r = await open() // no pairing now

@@ -33,6 +33,7 @@ const aesKey = (k) => crypto.subtle.importKey('raw', unb64u(k), 'AES-GCM', false
 async function seal(obj, k) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(k), te.encode(JSON.stringify(obj)))); const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return 'signet:v1:' + b64u(out) }
 async function open(body, k) { try { if (!body.startsWith('signet:v1:')) return null; const raw = unb64u(body.slice(10).trim()); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, await aesKey(k), raw.slice(12)))) } catch { return null } }
 
+let sendEvent = () => false // page -> agent push (chat); set once the DataChannel exists
 async function connect({ onStatus: report, handlers }) {
   let refused = false // once refused, a later 'closed' must not overwrite the reason
   const onStatus = (p) => { if (p.phase === 'refused') refused = true; if (refused && p.phase && p.phase !== 'refused') return; report(p) }
@@ -65,6 +66,7 @@ async function connect({ onStatus: report, handlers }) {
       dc.send(JSON.stringify({ id, result: handlers[method](params) }))
     } catch (e) { dc.send(JSON.stringify({ id, error: String(e.message) })) }
   }
+  sendEvent = (o) => { if (dc.readyState !== 'open') return false; dc.send(JSON.stringify(o)); return true }
   await pc.setLocalDescription(await pc.createOffer())
   await new Promise((r) => { if (pc.iceGatheringState === 'complete') r(); else pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && r(); setTimeout(r, 3000) })
 
@@ -115,22 +117,24 @@ function Icon({ name, className = 'w-4 h-4' }) {
 
 // ---- page state + the actions this page DECLARES. The agent can call only these: no eval, no raw clicks.
 const store = (() => {
-  let S = { count: 0, theme: 'day', note: '', color: '#e5484d' }, subs = new Set()
+  let S = { count: 0, theme: 'day', note: '', color: '#e5484d', chat: [] }, subs = new Set()
   return { get: () => S, set: (p) => { S = { ...S, ...p }; subs.forEach((f) => f()) }, sub: (f) => (subs.add(f), () => subs.delete(f)) }
 })()
 const useStore = () => useSyncExternalStore(store.sub, store.get)
 const log = { items: [], subs: new Set(), push(t) { this.items = [{ t, at: new Date() }, ...this.items].slice(0, 30); this.subs.forEach((f) => f()) } }
 
+const addChat = (from, text) => store.set({ chat: [...store.get().chat, { from, text, at: new Date().toISOString() }].slice(-50) })
 const ACTIONS = {
   increment: { doc: 'count += 1', run: () => store.set({ count: store.get().count + 1 }) },
   reset: { doc: 'count = 0', run: () => store.set({ count: 0 }) },
   setTheme: { doc: 'args {theme:"day"|"night"}', run: ({ theme }) => { if (!['day', 'night'].includes(theme)) throw Error('theme must be day|night'); store.set({ theme }) } },
   setNote: { doc: 'args {text:string} (max 200)', run: ({ text }) => store.set({ note: String(text).slice(0, 200) }) },
+  say: { doc: 'args {text:string} (max 2000): the agent talks in the chat box', run: ({ text }) => { const t = String(text ?? '').trim().slice(0, 2000); if (!t) throw Error('text is empty'); addChat('agent', t) } },
   setColor: { doc: 'args {color:"#rrggbb"}', run: ({ color }) => { if (!/^#[0-9a-f]{6}$/i.test(color)) throw Error('color must be #rrggbb'); store.set({ color }) } },
 }
 const snapshot = () => [...document.querySelectorAll('[data-ref]')].map((el, i) => ({ ref: '@e' + (i + 1), tag: el.tagName.toLowerCase(), id: el.id || undefined, text: (el.getAttribute('aria-label') || el.value || el.textContent || '').trim().slice(0, 80) }))
 const HANDLERS = {
-  state: () => ({ ...store.get(), actions: Object.fromEntries(Object.entries(ACTIONS).map(([k, v]) => [k, v.doc])) }),
+  state: () => ({ ...store.get(), chat: store.get().chat.slice(-10), actions: Object.fromEntries(Object.entries(ACTIONS).map(([k, v]) => [k, v.doc])) }),
   snapshot,
   act: ({ action, args }) => { const a = ACTIONS[action]; if (!a) throw Error('undeclared action: ' + action); a.run(args || {}); log.push(`agent: ${action} ${JSON.stringify(args || {})}`); return HANDLERS.state() },
 }
@@ -162,6 +166,32 @@ function Canvas({ s }) {
   return <canvas id="cv" ref={ref} width="320" height="160" className="w-full max-w-xs rounded-lg" />
 }
 
+function Chat({ s, connected }) {
+  const [draft, setDraft] = useState('')
+  const end = useRef()
+  useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }) }, [s.chat.length])
+  const send = () => {
+    const text = draft.trim().slice(0, 2000)
+    if (!text) return
+    if (!sendEvent({ event: 'chat', text })) { addChat('system', 'not connected: message not sent'); return }
+    addChat('you', text); setDraft('')
+  }
+  const tone = { you: 'bg-sky-600 text-white ml-8', agent: 'bg-slate-100 dark:bg-slate-800 mr-8', system: 'text-xs text-amber-600 text-center' }
+  return (
+    <section className="rounded-xl bg-white dark:bg-slate-900 shadow-sm ring-1 ring-slate-200 dark:ring-slate-800 p-4">
+      <div className="flex items-center gap-2 text-sm text-slate-500 mb-2"><Icon name="MessageSquare" />Chat with the agent</div>
+      <div className="space-y-2 max-h-64 overflow-auto mb-3" id="chat-log">
+        {s.chat.length ? s.chat.map((m, i) => <div key={i} className={`rounded-lg px-3 py-2 text-sm whitespace-pre-wrap break-words ${tone[m.from] || ''}`}><span className="block text-[10px] uppercase opacity-60">{m.from}</span>{m.text}</div>) : <div className="text-sm opacity-50">say something, the agent reads it</div>}
+        <div ref={end} />
+      </div>
+      <div className="flex gap-2">
+        <input data-ref aria-label="chat input" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} disabled={!connected} placeholder={connected ? 'type a message…' : 'waiting for the agent…'} className="flex-1 rounded-lg bg-transparent ring-1 ring-slate-300 dark:ring-slate-700 px-3 py-2 disabled:opacity-50" />
+        <button data-ref aria-label="send" onClick={send} disabled={!connected} className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 text-white px-3 py-2 text-sm font-medium disabled:opacity-50"><Icon name="Send" />Send</button>
+      </div>
+    </section>
+  )
+}
+
 function App() {
   const s = useStore()
   const [st, setSt] = useState({ phase: 'connecting' })
@@ -174,6 +204,7 @@ function App() {
     <div>
       <Status st={st} />
       <main className="mx-auto max-w-xl p-4 grid gap-4">
+        <Chat s={s} connected={st.phase === 'connected'} />
         <section className={card}>
           <div className="flex items-center gap-2 text-sm text-slate-500"><Icon name="Hash" />Counter</div>
           <div className="text-5xl font-semibold my-2 tabular-nums" id="count">{s.count}</div>

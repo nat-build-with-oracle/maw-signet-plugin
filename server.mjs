@@ -12,7 +12,7 @@ import * as github from './lib/github.mjs'
 
 const HOST = process.env.HOST || '127.0.0.1'
 const PORT = Number(process.env.PORT || 7788)
-const TOKEN_TTL_MS = 5 * 60 * 1000
+const TOKEN_TTL_MS = Number(process.env.SIGNET_ROOM_TTL_MS || 5 * 60 * 1000) // room/URL lifetime; short values make expiry testable
 const CALL_TIMEOUT_MS = 8000
 const PAGE = readFileSync(new URL('./display.html', import.meta.url), 'utf8')
 const ID = openIdentity() // this agent's key; created chmod 600 on first start

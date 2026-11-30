@@ -6,7 +6,9 @@
   "description": "signet: signed trust between an AI agent and a screen. Ed25519 identity, signed WebRTC signaling over HTTP or GitHub issues, MCP tools.",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test.sign.mjs && node test.mjs && node test/browser.mjs"
+    "test": "node test.sign.mjs && node test.mjs && node test/browser.mjs",
+    "test:attacks": "node test/attacks.mjs",
+    "test:live": "SIGNET_LIVE_REPO=${SIGNET_LIVE_REPO:?set SIGNET_LIVE_REPO=owner/repo} node test/github-live.mjs"
   },
   "dependencies": {
     "werift": "^0.29.1"

@@ -85,11 +85,17 @@ Polling uses ETags, so unchanged polls do not count against the rate limit.
 - A stolen agent key file is a stolen identity: keep it `chmod 600`, and `revoke` a lost display.
 - It is a POC: non-trickle ICE, one DataChannel, JSON only, rooms live in memory.
 
+## Proof
+
+[PROOF.md](PROOF.md) has a recorded run: eight attacks refused in real Chrome (stranger key, tampered link, leaked URL, expired room, forged signature, revoked key) and a live GitHub-issue run, with the evidence for each.
+
 ## Development
 
 ```bash
 git clone https://github.com/nat-build-with-oracle/maw-signet-plugin && cd maw-signet-plugin
 npm install
-npm test     # unit (signing) + end-to-end (HTTP and mock GitHub) + real-Chrome (skips without Chrome)
+npm test            # unit (signing) + end-to-end (HTTP and mock GitHub) + real-Chrome (skips without Chrome)
+npm run test:attacks   # eight attacks in real Chrome with the installed maw CLI
+SIGNET_LIVE_REPO=owner/repo npm run test:live   # real GitHub issues (creates and closes real issues)
 npm start
 ```

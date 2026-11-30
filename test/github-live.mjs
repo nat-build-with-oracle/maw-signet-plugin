@@ -32,8 +32,11 @@ try {
   await seed(A)
   // 1. pair + connect through a REAL GitHub issue
   const u1 = open('--pair', '--github', REPO); issues.push(issueOf(u1))
-  await A.goto(u1); let s = await A.waitStatus(/connected|refused/, 40000)
-  check('1. browser pairs and connects through a real GitHub issue', /connected/.test(s), `page: "${s}" | issue ${REPO}#${issueOf(u1)}`)
+  await A.goto(u1); let s = await A.waitStatus(/connected|refused/, 40000); await sleep(1200)
+  const code = (await A.evalJs(`document.getElementById('pair-code')?.innerText || ''`)).replace(/\D/g, '') // the human reads it off the page
+  const blocked = (() => { try { return maw('act', 'increment', '--room', roomOf(u1)) } catch (e) { return String(e.stderr) } })()
+  const paired = maw('pair', code, '--room', roomOf(u1))
+  check('1. a new browser pairs through a real GitHub issue: untrusted until the human confirms the 6-digit code', /connected/.test(s) && /^\d{6}$/.test(code) && /pairing pending/.test(blocked) && /paired/.test(paired), `page: "${s}" | code on page "${code}" | before confirm: "${blocked.trim().slice(0, 40)}…" | after: "${paired.trim().slice(0, 36)}…" | issue ${REPO}#${issueOf(u1)}`)
   const act = JSON.parse(maw('act', 'increment', '--room', roomOf(u1)).replace(/^[^{]*/, ''))
   check('2. agent act changes the real page over the P2P channel', act.count === 1 && (await A.evalJs(`document.getElementById('count').textContent`)) === '1', `maw signet act -> count ${act.count}; page shows ${await A.evalJs(`document.getElementById('count').textContent`)}`)
 
@@ -51,7 +54,7 @@ try {
   const M = openIdentity(join(dir, 'mallory.json'))
   let err; try { await connectDisplay(u2, M, { state() {}, snapshot() {}, act() {}, image() {} }, { timeoutMs: 9000 }) } catch (e) { err = e }
   check("5. a stranger's signed offer on the live issue gets no answer", /timed out/.test(err?.message || ''), `stranger client: "${err?.message}" | server: ${(log.match(/room \w+ offer rejected: unauthorized/) || ['(missing)'])[0]}`)
-  await seed(A); await A.goto(u2); s = await A.waitStatus(/connected|refused/, 40000)
+  await seed(A); await A.goto(u2); s = await A.waitStatus(/connected|refused/, 90000) // the page itself polls GitHub for up to 90 s
   check('6. junk + stranger did not block the legit display on the same room', /connected/.test(s), `page: "${s}" | issue ${REPO}#${i2} now has ${(await api(`/repos/${REPO}/issues/${i2}/comments`)).length} comments`)
 
   // 7. closing: Stop button closes issue 2; SIGTERM closes any other open one

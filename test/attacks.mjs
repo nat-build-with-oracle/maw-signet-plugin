@@ -18,7 +18,7 @@ for (let i = 0; i < 50 && !log.includes('Display URL'); i++) await sleep(100)
 const open = (flag) => JSON.parse(maw('open', ...(flag ? [flag] : [])).replace(/^[^{]*/, '')).url
 let ok = true
 const check = (name, cond, evidence) => { console.log(cond ? 'PASS' : 'FAIL', name); console.log('      evidence:', evidence); if (!cond) ok = false }
-const authKeys = () => { try { return authKeys() } catch { return [] } } // the file does not exist until the first CONFIRMED pairing
+const authKeys = () => { try { return JSON.parse(readFileSync(env.SIGNET_AUTH_FILE, 'utf8')) } catch { return [] } } // the file does not exist until the first CONFIRMED pairing
 const serverSaid = (re) => (log.match(re) || [])[0] || '(not in server log)'
 
 const A = await launch(9341) // the legitimate display

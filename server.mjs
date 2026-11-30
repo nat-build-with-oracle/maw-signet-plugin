@@ -267,6 +267,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, origin())
     const p = url.pathname
     if (req.method === 'GET' && p.startsWith('/d/')) { // display page; token checked at signaling time
+      log('page opened', p.split('/')[2], '| from', req.headers['x-forwarded-for'] || req.socket.remoteAddress, req.headers['tailscale-user-login'] ? `(${req.headers['tailscale-user-login']})` : '', '|', String(req.headers['user-agent'] || '').slice(0, 90)) // tells "phone never reached us" from "reached us but failed"
       return send(res, 200, readFileSync(pagePath, 'utf8'), 'text/html; charset=utf-8')
     }
     if (req.method === 'POST' && p === '/signal') { // body {room, token, ...signed offer} -> signed answer

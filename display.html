@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>display (webrtc-mcp-poc)</title>
+<style>
+  :root{--bg:#fff;--fg:#111;--card:#f3f3f3}
+  body.night{--bg:#0d1117;--fg:#e6edf3;--card:#1c232c}
+  body{font:16px system-ui;margin:0;background:var(--bg);color:var(--fg)}
+  #bar{padding:8px 12px;background:#444;color:#fff;display:flex;gap:12px;align-items:center}
+  #bar.on{background:#0a7a3b} #bar button{margin-left:auto}
+  main{padding:16px;display:grid;gap:12px;max-width:560px}
+  .card{background:var(--card);padding:12px;border-radius:8px}
+  button,input{font:inherit;padding:6px 10px}
+  canvas{width:100%;max-width:320px;border-radius:8px;background:#222}
+  #log{font:12px ui-monospace;white-space:pre-wrap;max-height:9em;overflow:auto}
+</style></head><body>
+<div id="bar"><span id="status">connecting…</span><button id="stop" data-ref hidden>Stop agent</button></div>
+<main>
+  <div class="card"><h2>Counter: <span id="count">0</span></h2><button id="inc" data-ref>+1</button> <button id="reset" data-ref>reset</button></div>
+  <div class="card"><label>Note <input id="note" data-ref placeholder="agent can type here"></label></div>
+  <div class="card"><canvas id="cv" width="320" height="160"></canvas></div>
+  <div class="card"><b>Agent actions</b><div id="log"></div></div>
+</main>
+<script>
+const S = { count: 0, theme: 'day', note: '', color: '#e5484d' }
+const $ = (id) => document.getElementById(id)
+const say = (t) => { $('log').textContent = `${new Date().toLocaleTimeString()} ${t}\n` + $('log').textContent }
+
+// Actions the page DECLARES. The agent can only call these: no eval, no raw clicks.
+const ACTIONS = {
+  increment: { doc: 'count += 1', run: () => { S.count++ } },
+  reset: { doc: 'count = 0', run: () => { S.count = 0 } },
+  setTheme: { doc: 'args {theme:"day"|"night"}', run: ({ theme }) => { if (!['day','night'].includes(theme)) throw Error('theme must be day|night'); S.theme = theme } },
+  setNote: { doc: 'args {text:string} (max 200 chars)', run: ({ text }) => { S.note = String(text).slice(0, 200) } },
+  setColor: { doc: 'args {color:"#rrggbb"}', run: ({ color }) => { if (!/^#[0-9a-f]{6}$/i.test(color)) throw Error('color must be #rrggbb'); S.color = color } },
+}
+function render() {
+  document.body.className = S.theme === 'night' ? 'night' : ''
+  $('count').textContent = S.count
+  if ($('note').value !== S.note) $('note').value = S.note
+  const g = $('cv').getContext('2d')
+  g.fillStyle = '#222'; g.fillRect(0, 0, 320, 160)
+  g.fillStyle = S.color
+  for (let i = 0; i < Math.min(S.count, 30); i++) g.fillRect(10 + (i % 10) * 30, 10 + Math.floor(i / 10) * 30, 24, 24)
+  g.fillStyle = '#fff'; g.font = '14px system-ui'; g.fillText(`count=${S.count} theme=${S.theme}`, 10, 150)
+}
+$('inc').onclick = () => { S.count++; render() }
+$('reset').onclick = () => { S.count = 0; render() }
+$('note').oninput = (e) => { S.note = e.target.value }
+render()
+
+function snapshot() {
+  const out = []; let n = 0
+  for (const el of document.querySelectorAll('h2,button,input,canvas,#count,#status')) {
+    const ref = '@e' + (++n)
+    out.push({ ref, tag: el.tagName.toLowerCase(), id: el.id, text: (el.value ?? el.textContent ?? '').trim().slice(0, 80) })
+  }
+  return out
+}
+const HANDLERS = {
+  state: () => ({ ...S, actions: Object.fromEntries(Object.entries(ACTIONS).map(([k, v]) => [k, v.doc])) }),
+  snapshot,
+  act: ({ action, args }) => { const a = ACTIONS[action]; if (!a) throw Error('undeclared action: ' + action); a.run(args || {}); render(); say(`act ${action} ${JSON.stringify(args || {})}`); return HANDLERS.state() },
+}
+
+async function connect() {
+  const [, , room] = location.pathname.split('/'); const token = new URLSearchParams(location.search).get('t')
+  const pc = new RTCPeerConnection({ iceServers: [] })
+  const dc = pc.createDataChannel('mcp')
+  dc.onopen = () => { $('status').textContent = 'agent connected'; $('bar').className = 'on'; $('stop').hidden = false; history.replaceState({}, '', location.pathname) /* drop used token from URL */ }
+  dc.onclose = () => { $('status').textContent = 'disconnected'; $('bar').className = ''; $('stop').hidden = true }
+  $('stop').onclick = () => { dc.close(); pc.close() }
+  dc.onmessage = async (ev) => {
+    const { id, method, params } = JSON.parse(ev.data)
+    try {
+      if (method === 'image') { // pull one JPEG frame, split into 16 KB chunks
+        const url = $('cv').toDataURL('image/jpeg', 0.8), size = 16000, total = Math.ceil(url.length / size)
+        for (let i = 0; i < total; i++) dc.send(JSON.stringify({ id, chunk: i, total, data: url.slice(i * size, (i + 1) * size), meta: { width: 320, height: 160 } }))
+        return
+      }
+      if (!HANDLERS[method]) throw Error('unknown method ' + method)
+      dc.send(JSON.stringify({ id, result: HANDLERS[method](params) }))
+    } catch (e) { dc.send(JSON.stringify({ id, error: String(e.message) })) }
+  }
+  await pc.setLocalDescription(await pc.createOffer())
+  await new Promise((r) => { if (pc.iceGatheringState === 'complete') r(); else pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && r(); setTimeout(r, 3000) })
+  const r = await fetch('/signal', { method: 'POST', body: JSON.stringify({ room, token, offer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } }) })
+  const j = await r.json(); if (!r.ok) { $('status').textContent = 'refused: ' + j.error; return }
+  await pc.setRemoteDescription(j.answer)
+}
+connect().catch((e) => { $('status').textContent = 'error: ' + e.message })
+</script></body></html>

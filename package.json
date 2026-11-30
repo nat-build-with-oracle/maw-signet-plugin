@@ -1,0 +1,9 @@
+{
+  "name": "webrtc-mcp-poc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "POC: an AI agent (via MCP) reads and controls a web page over a WebRTC DataChannel. One process, one dependency, no cloud.",
+  "scripts": { "start": "node poc.mjs", "test": "node test.mjs" },
+  "dependencies": { "werift": "^0.29.1" }
+}

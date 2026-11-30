@@ -1,6 +1,21 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>signet display</title>
+<style>
+  /* the scrollbar follows the page theme: dark page -> dark bar, never a bright bar on a dark page (Nat 2026-11-29) */
+  :root { color-scheme: light; }
+  .dark { color-scheme: dark; } /* flips OS-drawn parts too: scrollbars, inputs */
+  * { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+  .dark * { scrollbar-color: #2b3340 transparent; }
+  *::-webkit-scrollbar { width: 10px; height: 10px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+  .dark *::-webkit-scrollbar-thumb { background: #2b3340; background-clip: content-box; }
+  *::-webkit-scrollbar-thumb:hover { background: #94a3b8; background-clip: content-box; }
+  .dark *::-webkit-scrollbar-thumb:hover { background: #3a4454; background-clip: content-box; }
+  *::-webkit-scrollbar-corner { background: transparent; }
+</style>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>tailwind.config = { darkMode: 'class' }</script>
 <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin></script>

@@ -14,7 +14,7 @@ const HOST = process.env.HOST || '127.0.0.1'
 const PORT = Number(process.env.PORT || 7788)
 const TOKEN_TTL_MS = Number(process.env.SIGNET_ROOM_TTL_MS || 5 * 60 * 1000) // room/URL lifetime; short values make expiry testable
 const CALL_TIMEOUT_MS = 8000
-const PAGE = readFileSync(new URL('./display.html', import.meta.url), 'utf8')
+const pagePath = new URL('./display.html', import.meta.url) // read per request: page edits show up without a restart
 const ID = openIdentity() // this agent's key; created chmod 600 on first start
 const nonces = new NonceCache()
 const MAX_CHAT = 4000, MAX_INBOX = 100 // chat text and unread messages are capped
@@ -200,7 +200,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, origin())
     const p = url.pathname
     if (req.method === 'GET' && p.startsWith('/d/')) { // display page; token checked at signaling time
-      return send(res, 200, PAGE, 'text/html; charset=utf-8')
+      return send(res, 200, readFileSync(pagePath, 'utf8'), 'text/html; charset=utf-8')
     }
     if (req.method === 'POST' && p === '/signal') { // body {room, token, ...signed offer} -> signed answer
       const body = JSON.parse(await readBody(req))

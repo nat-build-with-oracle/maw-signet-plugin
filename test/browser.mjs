@@ -53,6 +53,13 @@ try {
   await tool('signet_say', { text: 'hi, the agent here' }); await sleep(400)
   check('browser: agent signet_say shows in the chat box', /hi, the agent here/.test(await evalJs(`document.getElementById('chat-log').innerText`)), await evalJs(`document.getElementById('chat-log').innerText`))
 
+  // --- scrollbar follows the theme (Nat 2026-11-29): dark page -> dark bar, light page -> light bar
+  for (let i = 0; i < 12; i++) await tool('signet_say', { text: `line ${i} to make the chat log overflow so it has its own scrollbar` })
+  const bar = async (theme) => { await tool('signet_act', { action: 'setTheme', args: { theme } }); await sleep(400); return JSON.parse(await evalJs(`JSON.stringify((() => { const el = document.getElementById('chat-log'), c = getComputedStyle(el).scrollbarColor.match(/\\d+/g).slice(0, 3).map(Number); return { overflows: el.scrollHeight > el.clientHeight, lum: Math.round((c[0] + c[1] + c[2]) / 3), scheme: getComputedStyle(document.documentElement).colorScheme } })())`)) }
+  const night = await bar('night'), day = await bar('day')
+  check('browser: night theme -> dark scrollbar + color-scheme dark (inner chat log overflows)', night.overflows && night.lum < 90 && night.scheme === 'dark', JSON.stringify(night))
+  check('browser: day theme -> light scrollbar + color-scheme light', day.lum > 150 && day.scheme === 'light', JSON.stringify(day))
+
   // --- GitHub transport: the paired browser key is already authorized, so no pairing
   const r = JSON.parse(txt(await tool('signet_open', { transport: 'github', repo: 'o/r' })))
   await goto(`${B}/d/none#k=${'a'.repeat(64)}`) // same origin: seed localStorage, then load the real room URL

@@ -64,6 +64,17 @@ const protoLog = (() => {
   if (items.length) o.push('—', 'new page load: earlier history is above (kept across loads)')
   return o
 })()
+// ---- Flow: the same events as the log, as steps on a node diagram that PLAYS BACK slowly. The protocol itself
+// runs at full speed; only the picture is paced (and each step keeps its real timing).
+const flowStore = (() => {
+  const t0 = performance.now()
+  const o = { steps: [], shown: 0, speed: Number(localStorage.getItem('signet.flow.speed') || 1000), paused: false, subs: new Set(),
+    add(edges, nodes, title, detail = '', ok = true) { o.steps = [...o.steps, { edges, nodes, title, detail: String(detail), ok, t: Math.round(performance.now() - t0) }]; o.emit() },
+    emit() { o.subs.forEach((f) => f()) },
+    set(p) { Object.assign(o, p); o.emit() } }
+  return o
+})()
+const flow = (edges, nodes, title, detail, ok) => flowStore.add(edges, nodes, title, detail, ok)
 const pairStore = { v: null, subs: new Set(), set(v) { this.v = v; this.subs.forEach((f) => f()) } } // kept OUT of the page state on purpose: signet_state must never reveal the code
 async function pairCodeOf(room, agentPub, displayPub, nonce) { // identical to pairCode() in lib/sign.mjs
   const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`signet:pair-code:${room}:${agentPub}:${displayPub}:${nonce}`)))
@@ -82,6 +93,7 @@ async function connect({ onStatus: report, handlers }) {
   sessionStorage.setItem('signet.agent.' + room, agentKey)
   const pairing = h.get('pair') === '1', gh = h.get('gh'), issue = h.get('i'), roomKey = h.get('e')
   const me = await displayKey()
+  flow([], ['D'], 'load keys', `this display key ${me.pubkey.slice(0, 16)}…, agent key pinned from the link ${agentKey.slice(0, 16)}…`)
   protoLog.push('i', 'keys', `this display key ${me.pubkey}\nagent key pinned from the URL #fragment ${agentKey}` + (pairing ? '\npairing link: this display key will be enrolled by the agent' : ''))
   const myFp = me.pubkey.slice(0, 16), agentFp = agentKey.slice(0, 16)
   onStatus({ phase: 'connecting', agentFp, myFp, pairing })
@@ -89,19 +101,20 @@ async function connect({ onStatus: report, handlers }) {
 
   const pc = new RTCPeerConnection({ iceServers: [] })
   const dc = pc.createDataChannel('mcp')
-  dc.onopen = () => { protoLog.push('✓', 'P2P DataChannel open', 'signaling is finished; from here the data goes peer to peer, encrypted by DTLS (the fingerprint we signed)'); onStatus({ phase: 'connected', text: `agent ${agentFp} connected`, agentFp, myFp }); history.replaceState({}, '', location.pathname) /* drop token + fragment */ }
+  dc.onopen = () => { flow(['D-A'], ['D', 'A'], 'P2P DataChannel open: signaling is finished, the data goes straight between the two', 'encrypted by DTLS, whose fingerprint was in the signed SDP'); protoLog.push('✓', 'P2P DataChannel open', 'signaling is finished; from here the data goes peer to peer, encrypted by DTLS (the fingerprint we signed)'); onStatus({ phase: 'connected', text: `agent ${agentFp} connected`, agentFp, myFp }); history.replaceState({}, '', location.pathname) /* drop token + fragment */ }
   dc.onclose = () => onStatus({ phase: 'closed', text: 'disconnected' })
   onStatus({ stop: () => { dc.close(); pc.close() } })
   dc.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data)
     if (msg.event === 'pair') { // the agent tells us where the pairing stands
-      if (msg.state === 'pending') { pairStore.set({ state: 'pending', code: myCode, until: msg.until }); protoLog.push('i', 'pairing: this display is NOT trusted yet', 'the 6-digit code is shown on the page; give it to your agent in ITS session (never type it into this page or its chat)') }
-      else if (msg.state === 'confirmed') { pairStore.set({ state: 'confirmed' }); protoLog.push('✓', 'pairing confirmed by the human at the agent', 'this display key is now trusted'); setTimeout(() => pairStore.v?.state === 'confirmed' && pairStore.set(null), 4000) }
-      else { pairStore.set({ state: 'failed', reason: msg.reason }); onStatus({ phase: 'refused' }); $('status').textContent = 'pairing failed: ' + msg.reason; protoLog.push('✗', 'pairing failed', msg.reason) }
+      if (msg.state === 'pending') { flow(['D-H'], ['H'], 'the display shows a 6-digit code: the human must read it', 'not trusted yet: no act/state/chat until confirmed'); pairStore.set({ state: 'pending', code: myCode, until: msg.until }); protoLog.push('i', 'pairing: this display is NOT trusted yet', 'the 6-digit code is shown on the page; give it to your agent in ITS session (never type it into this page or its chat)') }
+      else if (msg.state === 'confirmed') { flow(['H-A'], ['A'], 'the human told the agent the code: this display is now trusted', 'key saved at the agent'); pairStore.set({ state: 'confirmed' }); protoLog.push('✓', 'pairing confirmed by the human at the agent', 'this display key is now trusted'); setTimeout(() => pairStore.v?.state === 'confirmed' && pairStore.set(null), 4000) }
+      else { flow(['H-A'], ['A'], `pairing failed: ${msg.reason}`, 'key not saved', false); pairStore.set({ state: 'failed', reason: msg.reason }); onStatus({ phase: 'refused' }); $('status').textContent = 'pairing failed: ' + msg.reason; protoLog.push('✗', 'pairing failed', msg.reason) }
       return
     }
     const { id, method, params } = msg
     protoLog.push('←', `agent asks: ${method}`, short(JSON.stringify(params ?? {})))
+    flow(['D-A'], ['D'], `agent asks: ${method}`, short(JSON.stringify(params ?? {}), 90))
     try {
       if (method === 'image') { // pull one JPEG frame, split into 16 KB chunks
         const url = document.getElementById('cv').toDataURL('image/jpeg', 0.8), size = 16000, total = Math.ceil(url.length / size)
@@ -109,7 +122,10 @@ async function connect({ onStatus: report, handlers }) {
         return
       }
       if (!handlers[method]) throw Error('unknown method ' + method)
-      dc.send(JSON.stringify({ id, result: handlers[method](params) }))
+      const result = handlers[method](params)
+      flow([], ['D'], method === 'act' ? `the page runs the declared action ${params?.action ?? ''}` : `the page answers: ${method}`, short(JSON.stringify(result ?? ''), 90))
+      dc.send(JSON.stringify({ id, result }))
+      flow(['D-A'], ['A'], 'result sent back to the agent', '')
     } catch (e) { dc.send(JSON.stringify({ id, error: String(e.message) })) }
   }
   sendEvent = (o) => { if (dc.readyState !== 'open') return false; dc.send(JSON.stringify(o)); return true }
@@ -122,6 +138,7 @@ async function connect({ onStatus: report, handlers }) {
   const sig = b64u(await crypto.subtle.sign('Ed25519', me.kp.privateKey, te.encode(msg)))
   const offer = { sdp, nonce, at, pubkey: me.pubkey, sig }
   const myCode = await pairCodeOf(room, agentKey, me.pubkey, nonce) // from the agent key pinned in OUR link, our key and our nonce
+  flow([], ['D'], 'sign the OFFER', `signet:offer:${room}:<sha256 of the SDP>:<nonce>:<time>  →  ed25519 signature`)
   protoLog.push('→', 'OFFER signed by this display', `signed text: ${msg}\nsignature:   ${sig}\nsdp: ${sdp.length} bytes, carries the DTLS fingerprint; its sha256 is inside the signed text`)
 
   let ans
@@ -130,6 +147,7 @@ async function connect({ onStatus: report, handlers }) {
     if (!tok) { onStatus({ phase: 'refused' }); $('status').textContent = 'refused: no GitHub token'; return }
     localStorage.setItem('signet.gh', tok)
     const base = localStorage.getItem('signet.gh.api') || 'https://api.github.com', H = { accept: 'application/vnd.github+json', authorization: 'Bearer ' + tok, 'content-type': 'application/json' }
+    flow(['D-S'], ['S'], `send the OFFER through a GitHub issue (${gh}#${issue})`, 'AES-GCM sealed; GitHub only sees signet:v1:…')
     protoLog.push('→', `OFFER posted as a sealed comment on ${gh}#${issue}`, 'AES-GCM sealed with the room key from the URL #fragment; GitHub sees only signet:v1:…')
     const p = await fetch(`${base}/repos/${gh}/issues/${issue}/comments`, { method: 'POST', headers: H, body: JSON.stringify({ body: await seal({ t: 'offer', ...offer }, roomKey) }) })
     if (!p.ok) { onStatus({ phase: 'refused' }); $('status').textContent = 'github refused: ' + p.status; return }
@@ -141,15 +159,19 @@ async function connect({ onStatus: report, handlers }) {
     }
     if (!ans) { onStatus({ phase: 'refused' }); $('status').textContent = 'no answer from the agent (timed out)'; return }
   } else {
+    flow(['D-S'], ['S'], 'send the OFFER: POST /signal', 'room token + the signed offer')
     protoLog.push('→', 'POST /signal', 'room token + the signed offer above')
     const r = await fetch('/signal', { method: 'POST', body: JSON.stringify({ room, token: q.get('t'), offer: { type: 'offer', sdp }, nonce, at, pubkey: me.pubkey, sig }) })
     const j = await r.json(); if (!r.ok) { onStatus({ phase: 'refused' }); $('status').textContent = 'refused: ' + j.error + (j.detail ? ' (' + j.detail + ')' : ''); return }
     ans = j
   }
+  for (const st of ans.steps || []) flow(['S-A'], ['A'], `agent checks the offer: ${st.label}`, st.detail, st.ok) // reported by the agent, informational
+  flow(['S-A', 'D-S'], ['D'], 'ANSWER signed by the agent arrives', `agent key ${String(ans.pubkey).slice(0, 16)}…, answers our nonce`)
   protoLog.push('←', 'ANSWER signed by the agent', `signed text: signet:answer:${room}:${(await sha256hex(ans.sdp)).slice(0, 12)}…:${ans.for}:${ans.at}\nsignature:   ${ans.sig}\nagent key:   ${ans.pubkey}`)
   // the agent must prove it is the key pinned in our URL, and that it answers THIS offer
   const ok = ans.pubkey === agentKey && ans.for === nonce && Math.abs(Date.now() - Date.parse(ans.at)) < 300000 &&
     await edVerify(`signet:answer:${room}:${await sha256hex(ans.sdp)}:${nonce}:${ans.at}`, ans.sig, agentKey)
+  flow([], ['D'], ok ? 'verify the ANSWER: matches the pinned agent key and our nonce' : 'verify the ANSWER: FAILED, refusing', ok ? 'signature valid' : 'not the agent in our link', ok)
   protoLog.push(ok ? '✓' : '✗', ok ? 'answer verified' : 'answer REFUSED', ok ? `agent key matches the pinned key, answers THIS offer's nonce, signature valid` : `pinned ${agentKey.slice(0, 16)}… vs answer ${String(ans.pubkey).slice(0, 16)}… (or nonce/signature mismatch)`)
   if (!ok) { onStatus({ phase: 'refused' }); $('status').textContent = 'REFUSED: answer is not signed by the agent in your link'; pc.close(); return }
   await pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp })
@@ -245,7 +267,7 @@ function Chat({ s, connected }) {
     const text = draft.trim().slice(0, 2000)
     if (!text) return
     if (!sendEvent({ event: 'chat', text })) { addChat('system', 'not connected: message not sent'); return }
-    protoLog.push('→', 'chat -> agent', text); addChat('you', text); setDraft('')
+    flow(['D-A'], ['A'], 'chat message sent to the agent', text.slice(0, 80)); protoLog.push('→', 'chat -> agent', text); addChat('you', text); setDraft('')
   }
   const tone = { you: 'bg-sky-600 text-white ml-8', agent: 'bg-slate-100 dark:bg-slate-800 mr-8', system: 'text-xs text-amber-600 text-center' }
   return (
@@ -271,8 +293,74 @@ function useMedia(q) {
   useEffect(() => { const mq = matchMedia(q), f = () => setM(mq.matches); mq.addEventListener('change', f); return () => mq.removeEventListener('change', f) }, [q])
   return m
 }
+const NODE = { D: { x: 46, y: 70, label: 'this display' }, S: { x: 150, y: 24, label: 'signaling' }, A: { x: 254, y: 70, label: 'agent' }, H: { x: 150, y: 168, label: 'human' } }
+const EDGE = { 'D-S': ['D', 'S'], 'S-A': ['S', 'A'], 'D-H': ['D', 'H'], 'H-A': ['H', 'A'], 'D-A': ['D', 'A'] }
+const SPEEDS = [[2000, '2 s'], [1000, '1 s'], [400, '0.4 s'], [0, 'instant']]
+function FlowView() {
+  const [, force] = useState(0)
+  useEffect(() => { const f = () => force((n) => n + 1); flowStore.subs.add(f); return () => flowStore.subs.delete(f) }, [])
+  const { steps, speed, paused } = flowStore
+  const shown = Math.min(flowStore.shown, steps.length)
+  useEffect(() => { // playback: reveal one more step every `speed` ms (0 = show everything at once)
+    if (paused) return
+    if (speed === 0) { if (flowStore.shown !== steps.length) flowStore.set({ shown: steps.length }); return }
+    const t = setInterval(() => { if (flowStore.shown < flowStore.steps.length) flowStore.set({ shown: flowStore.shown + 1 }) }, speed)
+    return () => clearInterval(t)
+  }, [paused, speed, steps.length])
+  const list = useRef()
+  useEffect(() => { list.current?.querySelector('[data-current]')?.scrollIntoView({ block: 'nearest' }) }, [shown])
+  const cur = steps[shown - 1], done = steps.slice(0, Math.max(0, shown - 1))
+  const edgeState = (k) => (cur?.edges.includes(k) ? (cur.ok ? 'cur' : 'bad') : done.some((s) => s.edges.includes(k)) ? 'done' : 'idle')
+  const nodeState = (k) => (cur?.nodes.includes(k) ? (cur.ok ? 'cur' : 'bad') : done.some((s) => s.nodes.includes(k)) ? 'done' : 'idle')
+  const stroke = { cur: 'stroke-amber-400', bad: 'stroke-red-500', done: 'stroke-emerald-500/70', idle: 'stroke-white/15' }
+  const fill = { cur: 'fill-amber-400', bad: 'fill-red-500', done: 'fill-emerald-600', idle: 'fill-slate-700' }
+  const btn = 'rounded p-1.5 hover:bg-white/15 disabled:opacity-30'
+  const setSpeed = (v) => { localStorage.setItem('signet.flow.speed', String(v)); flowStore.set({ speed: v }) }
+  return (
+    <div id="flow-view" data-shown={shown} data-total={steps.length} className="flex-1 min-h-0 flex flex-col">
+      <style>{`@keyframes sigdash { to { stroke-dashoffset: -16 } } .sig-flow-cur { stroke-dasharray: 5 3; animation: sigdash 0.5s linear infinite }`}</style>
+      <svg viewBox="0 0 300 200" className="w-full shrink-0 max-h-56 px-2 pt-2">
+        {Object.entries(EDGE).map(([k, [a, b]]) => {
+          const A = NODE[a], B = NODE[b], st = edgeState(k), cls = `${stroke[st]} ${st === 'cur' || st === 'bad' ? 'sig-flow-cur' : ''}`
+          return k === 'D-A'
+            ? <path key={k} d={`M${A.x},${A.y} Q150,${st === 'idle' ? 112 : 112} ${B.x},${B.y}`} fill="none" strokeWidth="2" strokeDasharray={st === 'cur' ? undefined : '2 4'} className={cls} data-edge={k} data-state={st} />
+            : <line key={k} x1={A.x} y1={A.y} x2={B.x} y2={B.y} strokeWidth="2" className={cls} data-edge={k} data-state={st} />
+        })}
+        {Object.entries(NODE).map(([k, n]) => (
+          <g key={k} data-node={k} data-state={nodeState(k)}>
+            <circle cx={n.x} cy={n.y} r="17" className={`${fill[nodeState(k)]} ${stroke[nodeState(k)].replace('/70', '')}`} strokeWidth="2" />
+            <text x={n.x} y={n.y + 4} textAnchor="middle" className="fill-white text-[11px] font-bold">{k === 'D' ? 'D' : k === 'S' ? 'S' : k === 'A' ? 'A' : 'H'}</text>
+            <text x={n.x} y={n.y + 32} textAnchor="middle" className="fill-slate-300 text-[9px]">{n.label}</text>
+          </g>
+        ))}
+        <text x="150" y="96" textAnchor="middle" className="fill-slate-400 text-[8px]">direct P2P (after the handshake)</text>
+      </svg>
+      <div className="flex items-center gap-1 px-3 py-1.5 border-y border-white/10 text-xs">
+        <button data-ref aria-label="replay" title="replay from the start" onClick={() => flowStore.set({ shown: 0, paused: false })} className={btn}><Icon name="RotateCcw" /></button>
+        <button data-ref aria-label={paused ? 'play' : 'pause'} title={paused ? 'play' : 'pause'} onClick={() => flowStore.set({ paused: !paused })} className={btn}><Icon name={paused ? 'Play' : 'Pause'} /></button>
+        <button data-ref aria-label="next step" title="next step" disabled={shown >= steps.length} onClick={() => flowStore.set({ paused: true, shown: Math.min(steps.length, shown + 1) })} className={btn}><Icon name="SkipForward" /></button>
+        <span className="mx-1 opacity-50">step {shown}/{steps.length}</span>
+        <span className="ml-auto flex gap-1">{SPEEDS.map(([v, l]) => <button key={v} data-ref data-speed={v} aria-label={`speed ${l}`} onClick={() => setSpeed(v)} className={`rounded px-1.5 py-0.5 ${speed === v ? 'bg-white/25' : 'hover:bg-white/15'}`}>{l}</button>)}</span>
+      </div>
+      <div id="flow-steps" ref={list} className="flex-1 overflow-auto px-3 py-2 space-y-1.5 text-[11px]">
+        {steps.length === 0 && <div className="opacity-50">no steps yet</div>}
+        {steps.map((st, i) => {
+          const state = i < shown - 1 ? 'done' : i === shown - 1 ? 'cur' : 'next'
+          return (
+            <div key={i} data-step={i + 1} data-state={state} {...(state === 'cur' ? { 'data-current': '' } : {})} className={`flex gap-2 rounded px-2 py-1 ${state === 'cur' ? (st.ok ? 'bg-amber-400/20 ring-1 ring-amber-400/60' : 'bg-red-500/20 ring-1 ring-red-500/60') : state === 'next' ? 'opacity-30' : 'opacity-80'}`}>
+              <span className="w-5 shrink-0 text-right opacity-50">{i + 1}</span>
+              <span className="min-w-0"><b className={st.ok ? '' : 'text-red-400'}>{st.ok ? '' : '✗ '}{st.title}</b>{st.detail && <span className="block opacity-70 break-all">{st.detail}</span>}</span>
+              <span className="ml-auto shrink-0 opacity-40 tabular-nums" title="when it really happened (ms since the page loaded)">{state === 'next' ? '' : `+${st.t}ms`}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 function ProtocolSidebar({ phase, ui }) {
-  const { side, setSide, open, setOpen, width, setWidth } = ui
+  const { side, setSide, open, setOpen, width, setWidth, tab, setTab } = ui
   const [, force] = useState(0)
   const box = useRef()
   const narrow = useMedia('(max-width: 700px)')
@@ -312,12 +400,15 @@ function ProtocolSidebar({ phase, ui }) {
           <button data-ref aria-label="hide protocol log" title="hide" onClick={() => (narrow ? ui.setNarrowOpen(false) : setOpen(false))} className="rounded p-1 hover:bg-white/15"><Icon name="X" /></button>
         </span>
       </div>
-      <div id="proto-log" ref={box} className="flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed space-y-2">
+      <div className="flex text-xs border-b border-white/10">
+        {[['flow', 'Flow', 'Workflow'], ['log', 'Log', 'ScrollText']].map(([k, l, ic]) => <button key={k} data-ref data-tab={k} data-active={String(tab === k)} aria-label={`${l} tab`} onClick={() => setTab(k)} className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 ${tab === k ? 'bg-white/15 font-semibold' : 'hover:bg-white/10 opacity-70'}`}><Icon name={ic} className="w-3.5 h-3.5" />{l}</button>)}
+      </div>
+      {tab === 'flow' ? <FlowView /> : <div id="proto-log" ref={box} className="flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed space-y-2">
         {protoLog.items.length === 0 && <div className="opacity-50">nothing yet</div>}
         {protoLog.items.map((l, i) => (
           <div key={i}><span className="opacity-40">{l.at.toLocaleTimeString()}</span> <span className={`font-bold ${tone[l.kind] || ''}`}>{l.kind}</span> <b>{l.title}</b>{l.detail && <div className="pl-4 opacity-75 whitespace-pre-wrap break-all">{l.detail}</div>}</div>
         ))}
-      </div>
+      </div>}
     </aside>
   )
 }
@@ -333,7 +424,8 @@ function App() {
   const [open, setOpenS] = useState(() => pref('signet.overlay.open', '1') !== '0')
   const [width, setWidthS] = useState(() => Number(pref('signet.sidebar.w', '440')))
   const [narrowOpen, setNarrowOpen] = useState(false)
-  const ui = { side, open, width, narrowOpen, setNarrowOpen,
+  const [tab, setTabS] = useState(() => pref('signet.sidebar.tab', 'flow'))
+  const ui = { side, open, width, narrowOpen, setNarrowOpen, tab, setTab: (v) => { localStorage.setItem('signet.sidebar.tab', v); setTabS(v) },
     setSide: (v) => { localStorage.setItem('signet.overlay.side', v); setSideS(v) },
     setOpen: (v) => { localStorage.setItem('signet.overlay.open', v ? '1' : '0'); setOpenS(v) },
     setWidth: (v) => { localStorage.setItem('signet.sidebar.w', String(v)); setWidthS(v) } }

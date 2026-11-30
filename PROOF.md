@@ -8,7 +8,7 @@ Reproduce: `npm test`, `npm run test:attacks`, and `SIGNET_LIVE_REPO=owner/repo 
 |---|---|
 | Signing unit tests (incl. pairing code) | 23 |
 | End-to-end (real server, WebRTC, HTTP + mock GitHub, trace, pairing) | 36 |
-| Real Chrome (React page, sidebar, chat, scrollbar, pairing, both transports) | 26 |
+| Real Chrome (React page, sidebar, Flow, chat, scrollbar, pairing, both transports) | 33 |
 | Attacks (real Chrome + installed `maw`) | 13 |
 | Live GitHub issues | 8 |
 

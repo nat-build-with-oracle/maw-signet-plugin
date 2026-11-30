@@ -119,7 +119,8 @@ async function handleSignedOffer(room, env) {
     out(`   agent key   : ${ID.pubkey}   (the display must match this to the key pinned in its URL #fragment)`)
     out(`   sdp         : ${sdpSummary(answer.sdp)}`)
   }
-  return { type: 'answer', sdp: answer.sdp, for: env.nonce, at, pubkey: ID.pubkey, sig: ansSig }
+  // `steps` is informational (the display shows them in its Flow view); it is NOT covered by the signature
+  return { type: 'answer', sdp: answer.sdp, for: env.nonce, at, pubkey: ID.pubkey, sig: ansSig, steps: steps.map(({ label, ok, detail }) => ({ label, ok, detail })) }
 }
 
 async function onGithubComment(room, c) {

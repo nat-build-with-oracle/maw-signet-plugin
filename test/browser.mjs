@@ -52,7 +52,27 @@ try {
   const img = await tool('signet_image', {}); check('browser: canvas JPEG returned', img.content[0].type === 'image' && img.content[0].data.length > 500)
   check('browser: undeclared action refused', (await tool('signet_act', { action: 'eval' })).isError === true)
 
+  // --- Flow tab: the handshake as steps on a node diagram, played back slowly (the protocol itself is not slowed)
+  const flowInfo = async () => JSON.parse(await evalJs(`JSON.stringify((() => { const v = document.getElementById('flow-view'), rows = [...document.querySelectorAll('#flow-steps [data-step]')]; return { has: !!v, titles: rows.map((r) => r.querySelector('b').innerText), shown: v ? Number(v.dataset.shown) : -1, total: v ? Number(v.dataset.total) : -1, states: Object.fromEntries([...document.querySelectorAll('#flow-view [data-edge]')].map((e) => [e.dataset.edge, e.dataset.state])), nodes: Object.fromEntries([...document.querySelectorAll('#flow-view [data-node]')].map((e) => [e.dataset.node, e.dataset.state])), tab: (document.querySelector('[data-tab][data-active="true"]') || {}).dataset?.tab } })())`))
+  let fi = await flowInfo()
+  check('browser: the Flow tab is the default and lists the steps', fi.has && fi.tab === 'flow' && fi.total >= 10, JSON.stringify({ tab: fi.tab, total: fi.total }))
+  const want = ['load keys', 'sign the OFFER', 'send the OFFER', 'agent checks the offer: shape', 'agent checks the offer: fresh', 'agent checks the offer: signature', 'agent checks the offer: authorized', 'agent checks the offer: nonce', 'ANSWER signed by the agent arrives', 'verify the ANSWER', 'P2P DataChannel open', 'the display shows a 6-digit code']
+  let pos = 0; const order = fi.titles.map((t) => want.findIndex((w) => t.startsWith(w)))
+  const inOrder = want.every((w) => { const i = fi.titles.findIndex((t, k) => k >= pos && t.startsWith(w)); if (i < 0) return false; pos = i + 1; return true })
+  check('browser: the steps are in handshake order (keys, sign, send, 5 agent checks, answer, verify, P2P, code)', inOrder, fi.titles.join(' | '))
+  check('browser: the human steps appear: code shown, then trusted', fi.titles.some((t) => t.startsWith('the display shows a 6-digit code')) && fi.titles.some((t) => t.startsWith('the human told the agent the code')), fi.titles.slice(-6).join(' | '))
+  await evalJs(`document.querySelector('[data-speed="0"]').click()`); await sleep(500); fi = await flowInfo()
+  check('browser: instant speed shows every step at once; every node and edge used is lit', fi.shown === fi.total && fi.states['D-S'] !== 'idle' && fi.states['S-A'] !== 'idle' && fi.states['D-A'] !== 'idle' && fi.states['D-H'] !== 'idle' && fi.states['H-A'] !== 'idle' && fi.nodes.D !== 'idle' && fi.nodes.A !== 'idle' && fi.nodes.H !== 'idle', JSON.stringify({ shown: fi.shown, total: fi.total, states: fi.states, nodes: fi.nodes }))
+  await evalJs(`document.querySelector('[data-speed="1000"]').click()`); await evalJs(`document.querySelector('[aria-label="replay"]').click()`); await sleep(250); const f0 = await flowInfo(); await sleep(2600); const f1 = await flowInfo()
+  check('browser: replay at 1 s/step starts from step 0 and advances one step at a time (slow motion)', f0.shown <= 1 && f1.shown >= 2 && f1.shown <= 4 && f1.shown < f1.total, JSON.stringify({ after250ms: f0.shown, after2800ms: f1.shown, total: f1.total }))
+  await evalJs(`document.querySelector('[aria-label="pause"]').click()`); await sleep(200); const p0 = await flowInfo(); await sleep(1500); const p1 = await flowInfo()
+  await evalJs(`document.querySelector('[aria-label="next step"]').click()`); await sleep(200); const p2 = await flowInfo()
+  check('browser: pause holds the playback; next step advances exactly one', p0.shown === p1.shown && p2.shown === p1.shown + 1, JSON.stringify({ paused: [p0.shown, p1.shown], afterNext: p2.shown }))
+  const cur = await evalJs(`document.querySelector('#flow-steps [data-current]')?.innerText.slice(0, 60) || ''`); check('browser: the current step is highlighted and its edges/nodes are lit while the next steps are dimmed', cur.length > 0 && (await evalJs(`!!document.querySelector('#flow-steps [data-state="next"]')`)), cur)
+  await evalJs(`document.querySelector('[data-speed="0"]').click()`); await sleep(300)
+
   // --- protocol sidebar: a docked column like a Chrome side panel. The page shrinks to fit; nothing is covered.
+  await evalJs(`document.querySelector('[data-tab="log"]').click()`); await sleep(300)
   const geo = async () => JSON.parse(await evalJs(`JSON.stringify((() => { const sb = document.getElementById('proto-sidebar'), pg = document.getElementById('page'), rail = document.getElementById('proto-rail'), r = (e) => e && e.getBoundingClientRect(); const s = r(sb), p = r(pg), l = r(rail); return { vh: innerHeight, vw: document.documentElement.clientWidth, position: sb && getComputedStyle(sb).position, bg: sb && getComputedStyle(sb).backgroundColor, sbL: s && Math.round(s.left), sbR: s && Math.round(s.right), sbW: s && Math.round(s.width), sbH: s && Math.round(s.height), pgL: Math.round(p.left), pgR: Math.round(p.right), pgW: Math.round(p.width), railW: l && Math.round(l.width), text: sb ? document.getElementById('proto-log').innerText : '' } })())`))
   let g = await geo()
   const alpha = Number((g.bg.match(/rgba\(.*,\s*([\d.]+)\)$/) || [])[1])

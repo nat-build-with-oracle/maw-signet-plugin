@@ -49,6 +49,20 @@ per message as it arrives, so a Monitor can wake an agent on each one.
 The signature proves **which display** sent a message, not that its text is safe to obey: treat chat text as untrusted
 input, like any user message. Messages are capped at 4000 characters and 100 unread.
 
+## Flow view: watch the steps
+
+Everything happens in a few hundred milliseconds, so the sidebar's **Flow** tab replays it slowly as steps on a node diagram:
+**D** (this display), **S** (signaling: HTTP or a GitHub issue), **A** (the agent) and **H** (the human who carries the pairing code).
+The current step lights its node and animates its edge, finished steps stay green, a failed step turns red, and the steps still
+to come are dimmed. It covers the whole life of a link: load keys, sign the offer, send it, the agent's five checks
+(shape, fresh, signature, authorized, nonce), the signed answer, verifying it, the P2P channel opening, the pairing code and
+the human step, and then every action the agent asks for (ask, the page runs it, result returned) and chat.
+
+Controls: replay from the start, pause/play, next step, and a speed of 2 s, 1 s, 0.4 s per step or instant. Only the
+**picture** is slowed: the protocol runs at full speed, and each step shows when it really happened (`+640ms`), so you can see
+that two steps you watch a second apart were one millisecond apart. The agent's five checks are reported by the agent for display;
+they are informational and not covered by the signature. The **Log** tab has the raw text of each message.
+
 ## Pairing: the 6-digit code
 
 A URL is a bearer secret, so a leaked `--pair` link must not be enough to be trusted for good. A **new** display key is

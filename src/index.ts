@@ -152,7 +152,9 @@ export async function handler(ctx: InvokeContext): Promise<PluginResult> {
       const wait = Math.min(Number(f.wait || 0), 25) * 1000;
       if (!f.follow) return await tool("signet_inbox", { ...room, wait_ms: wait });
       for (;;) { // follow: one line per message, forever (stop with Ctrl-C / by killing the Monitor)
-        const res = await rpc("tools/call", { name: "signet_inbox", arguments: { ...room, wait_ms: 20000 } });
+        let res: any;
+        try { res = await rpc("tools/call", { name: "signet_inbox", arguments: { ...room, wait_ms: 20000 } }); }
+        catch (e) { console.error(`server unreachable (${(e as Error).message.split("\n")[0]}); retrying`); await new Promise((r) => setTimeout(r, 3000)); continue; } // a restart must not end the watch
         if (res.isError) { console.error(res.content?.[0]?.text); await new Promise((r) => setTimeout(r, 3000)); continue; }
         const t = res.content?.[0]?.text || "";
         if (t.startsWith("[")) for (const m of JSON.parse(t)) console.log(`${m.at.slice(11, 19)} ${m.from}: ${m.text.replace(/\s+/g, " ")}`);

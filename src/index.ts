@@ -151,11 +151,14 @@ export async function handler(ctx: InvokeContext): Promise<PluginResult> {
     if (sub === "inbox") {
       const wait = Math.min(Number(f.wait || 0), 25) * 1000;
       if (!f.follow) return await tool("signet_inbox", { ...room, wait_ms: wait });
+      let lastNote = ""; // say a problem once when it starts, not every retry (a Monitor turns each line into a notification)
+      const note = (m: string) => { if (m !== lastNote) { console.error(m); lastNote = m; } };
       for (;;) { // follow: one line per message, forever (stop with Ctrl-C / by killing the Monitor)
         let res: any;
         try { res = await rpc("tools/call", { name: "signet_inbox", arguments: { ...room, wait_ms: 20000 } }); }
-        catch (e) { console.error(`server unreachable (${(e as Error).message.split("\n")[0]}); retrying`); await new Promise((r) => setTimeout(r, 3000)); continue; } // a restart must not end the watch
-        if (res.isError) { console.error(res.content?.[0]?.text); await new Promise((r) => setTimeout(r, 3000)); continue; }
+        catch (e) { note(`server unreachable (${(e as Error).message.split(":")[0]}); retrying`); await new Promise((r) => setTimeout(r, 3000)); continue; } // a restart must not end the watch
+        if (res.isError) { note(res.content?.[0]?.text || "error"); await new Promise((r) => setTimeout(r, 3000)); continue; }
+        if (lastNote) { console.error("inbox is live again"); lastNote = ""; }
         const t = res.content?.[0]?.text || "";
         if (t.startsWith("[")) for (const m of JSON.parse(t)) console.log(`${m.at.slice(11, 19)} ${m.from}: ${m.text.replace(/\s+/g, " ")}`);
       }

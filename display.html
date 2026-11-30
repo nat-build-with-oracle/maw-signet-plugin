@@ -15,7 +15,7 @@
   *::-webkit-scrollbar-thumb:hover { background: #94a3b8; background-clip: content-box; }
   .dark *::-webkit-scrollbar-thumb:hover { background: #3a4454; background-clip: content-box; }
   *::-webkit-scrollbar-corner { background: transparent; }
-  /* the protocol overlay is black glass on both themes, so its scrollbar is dark on both too */
+  /* the protocol sidebar is black glass on both themes, so its scrollbar is dark on both too */
   .sig-overlay { color-scheme: dark; scrollbar-color: #4b5563 transparent; }
   .sig-overlay *::-webkit-scrollbar-thumb { background: #4b5563; background-clip: content-box; }
   .sig-overlay *::-webkit-scrollbar-thumb:hover { background: #6b7280; background-clip: content-box; }
@@ -231,34 +231,53 @@ function Chat({ s, connected }) {
   )
 }
 
-function ProtocolOverlay({ phase }) {
+// Docked side panel, like a Chrome extension's side panel: it takes its own column and the page shrinks to fit,
+// nothing is covered. Dock left or right, drag the inner edge to resize, hide it to a thin rail. On a narrow
+// screen there is no room for a column, so it becomes a full-screen panel that you open on demand.
+function useMedia(q) {
+  const [m, setM] = useState(() => matchMedia(q).matches)
+  useEffect(() => { const mq = matchMedia(q), f = () => setM(mq.matches); mq.addEventListener('change', f); return () => mq.removeEventListener('change', f) }, [q])
+  return m
+}
+function ProtocolSidebar({ phase, ui }) {
+  const { side, setSide, open, setOpen, width, setWidth } = ui
   const [, force] = useState(0)
-  const [open, setOpen] = useState(() => localStorage.getItem('signet.overlay.open') !== '0')
-  const [side, setSide] = useState(() => localStorage.getItem('signet.overlay.side') || 'right')
   const box = useRef()
+  const narrow = useMedia('(max-width: 700px)')
   useEffect(() => { const f = () => force((n) => n + 1); protoLog.subs.add(f); return () => protoLog.subs.delete(f) }, [])
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight }, [protoLog.items.length, open])
-  const set = (k, v, fn) => { localStorage.setItem(k, v); fn(v) }
   const tone = { '→': 'text-sky-400', '←': 'text-violet-400', '✓': 'text-emerald-400', '✗': 'text-red-400', i: 'text-slate-400', '—': 'text-amber-400' }
   const live = phase === 'connecting' || !phase
-  const edge = side === 'left' ? 'left-0' : 'right-0'
-  if (!open) return (
-    <button data-ref aria-label="show protocol log" onClick={() => set('signet.overlay.open', '1', () => setOpen(true))} className={`sig-overlay fixed bottom-4 ${side === 'left' ? 'left-4' : 'right-4'} z-50 inline-flex items-center gap-2 rounded-full bg-black/70 backdrop-blur-sm text-slate-100 ring-1 ring-white/10 px-3 py-2 text-xs font-medium shadow-lg`}>
-      <Icon name="ScrollText" />protocol log <span className="rounded-full bg-white/15 px-1.5">{protoLog.items.length}</span>
-    </button>
+  const showOpen = narrow ? ui.narrowOpen : open
+  const drag = (e) => {
+    e.preventDefault()
+    const move = (ev) => setWidth(Math.max(280, Math.min(Math.min(720, innerWidth - 320), side === 'right' ? innerWidth - ev.clientX : ev.clientX)))
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up) }
+    addEventListener('pointermove', move); addEventListener('pointerup', up)
+  }
+  if (!showOpen) return (
+    narrow
+      ? <button data-ref aria-label="show protocol log" onClick={() => ui.setNarrowOpen(true)} className="sig-overlay fixed bottom-4 right-4 z-50 inline-flex items-center gap-2 rounded-full bg-black/85 text-slate-100 ring-1 ring-white/10 px-3 py-2 text-xs font-medium shadow-lg"><Icon name="ScrollText" />protocol log <span className="rounded-full bg-white/15 px-1.5">{protoLog.items.length}</span></button>
+      : <aside id="proto-rail" className={`sig-overlay shrink-0 w-10 h-full flex flex-col items-center gap-3 py-3 bg-black/85 text-slate-100 ${side === 'left' ? 'border-r' : 'border-l'} border-white/10`}>
+          <button data-ref aria-label="show protocol log" title="show protocol log" onClick={() => setOpen(true)} className="rounded p-1.5 hover:bg-white/15"><Icon name="ScrollText" /></button>
+          <span className={`inline-block w-2 h-2 rounded-full ${live ? 'bg-amber-400 animate-pulse' : phase === 'connected' ? 'bg-emerald-400' : 'bg-red-400'}`} />
+          <span className="text-[10px] opacity-60 [writing-mode:vertical-rl]">{protoLog.items.length} entries</span>
+        </aside>
   )
+  const cls = narrow ? 'fixed inset-0 z-50' : `shrink-0 h-full relative ${side === 'left' ? 'border-r' : 'border-l'} border-white/10`
   return (
-    <aside id="proto-overlay" className={`sig-overlay fixed top-0 ${edge} z-50 h-full w-[min(28rem,100vw)] flex flex-col bg-black/70 backdrop-blur-sm text-slate-100 shadow-2xl ${side === 'left' ? 'border-r' : 'border-l'} border-white/10`}>
+    <aside id="proto-sidebar" style={narrow ? undefined : { width }} className={`sig-overlay ${cls} flex flex-col bg-black/85 backdrop-blur-sm text-slate-100`}>
+      {!narrow && <div onPointerDown={drag} title="drag to resize" className={`absolute top-0 ${side === 'left' ? '-right-1' : '-left-1'} w-2 h-full cursor-col-resize hover:bg-white/20 z-10`} />}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10 text-xs">
         <span className={`inline-block w-2 h-2 rounded-full ${live ? 'bg-amber-400 animate-pulse' : phase === 'connected' ? 'bg-emerald-400' : 'bg-red-400'}`} />
         <Icon name="ScrollText" />
         <b className="truncate">{live ? 'signaling…' : phase === 'connected' ? 'P2P open' : phase === 'refused' ? 'refused' : 'closed'}</b>
         <span className="opacity-50">{protoLog.items.length} entries</span>
         <span className="ml-auto flex items-center gap-1">
-          <button data-ref aria-label="dock left" title="dock left" onClick={() => set('signet.overlay.side', 'left', setSide)} className={`rounded p-1 hover:bg-white/15 ${side === 'left' ? 'bg-white/15' : ''}`}><Icon name="PanelLeft" /></button>
-          <button data-ref aria-label="dock right" title="dock right" onClick={() => set('signet.overlay.side', 'right', setSide)} className={`rounded p-1 hover:bg-white/15 ${side === 'right' ? 'bg-white/15' : ''}`}><Icon name="PanelRight" /></button>
+          {!narrow && <button data-ref aria-label="dock left" title="dock left" onClick={() => setSide('left')} className={`rounded p-1 hover:bg-white/15 ${side === 'left' ? 'bg-white/15' : ''}`}><Icon name="PanelLeft" /></button>}
+          {!narrow && <button data-ref aria-label="dock right" title="dock right" onClick={() => setSide('right')} className={`rounded p-1 hover:bg-white/15 ${side === 'right' ? 'bg-white/15' : ''}`}><Icon name="PanelRight" /></button>}
           <button data-ref aria-label="clear history" title="clear history" onClick={() => protoLog.clear()} className="rounded p-1 hover:bg-white/15"><Icon name="Trash2" /></button>
-          <button data-ref aria-label="hide protocol log" title="hide" onClick={() => set('signet.overlay.open', '0', () => setOpen(false))} className="rounded p-1 hover:bg-white/15"><Icon name="X" /></button>
+          <button data-ref aria-label="hide protocol log" title="hide" onClick={() => (narrow ? ui.setNarrowOpen(false) : setOpen(false))} className="rounded p-1 hover:bg-white/15"><Icon name="X" /></button>
         </span>
       </div>
       <div id="proto-log" ref={box} className="flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed space-y-2">
@@ -277,11 +296,20 @@ function App() {
   const [, force] = useState(0)
   useEffect(() => { log.subs.add(() => force((n) => n + 1)); connect({ handlers: HANDLERS, onStatus: (p) => setSt((o) => ({ ...o, ...p })) }).catch((e) => setSt({ phase: 'refused', text: 'error: ' + e.message })) }, [])
   useEffect(() => { document.documentElement.classList.toggle('dark', s.theme === 'night') }, [s.theme])
+  const pref = (k, d) => localStorage.getItem(k) ?? d
+  const [side, setSideS] = useState(() => pref('signet.overlay.side', 'right'))
+  const [open, setOpenS] = useState(() => pref('signet.overlay.open', '1') !== '0')
+  const [width, setWidthS] = useState(() => Number(pref('signet.sidebar.w', '440')))
+  const [narrowOpen, setNarrowOpen] = useState(false)
+  const ui = { side, open, width, narrowOpen, setNarrowOpen,
+    setSide: (v) => { localStorage.setItem('signet.overlay.side', v); setSideS(v) },
+    setOpen: (v) => { localStorage.setItem('signet.overlay.open', v ? '1' : '0'); setOpenS(v) },
+    setWidth: (v) => { localStorage.setItem('signet.sidebar.w', String(v)); setWidthS(v) } }
   const card = 'rounded-xl bg-white dark:bg-slate-900 shadow-sm ring-1 ring-slate-200 dark:ring-slate-800 p-4'
   const btn = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-slate-300 dark:ring-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
   return (
-    <div>
-      <ProtocolOverlay phase={st.phase} />
+    <div className={`h-screen flex ${side === 'left' ? 'flex-row-reverse' : 'flex-row'}`}>
+      <div id="page" className="flex-1 min-w-0 h-full overflow-auto">
       <Status st={st} />
       <main className="mx-auto max-w-xl p-4 grid gap-4">
         <Chat s={s} connected={st.phase === 'connected'} />
@@ -307,6 +335,8 @@ function App() {
           <div className="font-mono text-xs space-y-1 max-h-40 overflow-auto">{log.items.length ? log.items.map((l, i) => <div key={i}><span className="opacity-50">{l.at.toLocaleTimeString()}</span> {l.t}</div>) : <div className="opacity-50">nothing yet</div>}</div>
         </section>
       </main>
+      </div>
+      <ProtocolSidebar phase={st.phase} ui={ui} />
     </div>
   )
 }

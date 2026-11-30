@@ -45,20 +45,25 @@ try {
   const img = await tool('signet_image', {}); check('browser: canvas JPEG returned', img.content[0].type === 'image' && img.content[0].data.length > 500)
   check('browser: undeclared action refused', (await tool('signet_act', { action: 'eval' })).isError === true)
 
-  // --- protocol overlay: translucent black glass docked right, with history kept across page loads
-  const ov = JSON.parse(await evalJs(`JSON.stringify((() => { const el = document.getElementById('proto-overlay'), cs = getComputedStyle(el), r = el.getBoundingClientRect(); return { position: cs.position, bg: cs.backgroundColor, rightEdge: Math.round(document.documentElement.clientWidth - r.right), full: Math.round(r.height) === innerHeight, entries: document.querySelectorAll('#proto-log > div').length, hasOffer: /OFFER signed/.test(document.getElementById('proto-log').innerText), hasVerified: /answer verified/.test(document.getElementById('proto-log').innerText) } })())`))
-  const alpha = Number((ov.bg.match(/rgba\(.*,\s*([\d.]+)\)$/) || [])[1])
-  check('browser: overlay is fixed, docked right, full height, translucent black (alpha < 1)', ov.position === 'fixed' && ov.rightEdge === 0 && ov.full && alpha > 0 && alpha < 1 && /rgba\(0, 0, 0/.test(ov.bg), JSON.stringify(ov))
-  check('browser: overlay shows the signed offer and the verified answer during signaling', ov.hasOffer && ov.hasVerified, JSON.stringify(ov))
-  await evalJs(`document.querySelector('[aria-label="dock left"]').click()`); await sleep(300)
-  check('browser: dock-left moves it to the left edge', (await evalJs(`Math.round(document.getElementById('proto-overlay').getBoundingClientRect().left)`)) === 0)
-  await evalJs(`document.querySelector('[aria-label="hide protocol log"]').click()`); await sleep(300)
-  check('browser: hide collapses it to a small tab with the entry count', (await evalJs(`!!document.querySelector('[aria-label="show protocol log"]')`)) && !(await evalJs(`!!document.getElementById('proto-overlay')`)))
+  // --- protocol sidebar: a docked column like a Chrome side panel. The page shrinks to fit; nothing is covered.
+  const geo = async () => JSON.parse(await evalJs(`JSON.stringify((() => { const sb = document.getElementById('proto-sidebar'), pg = document.getElementById('page'), rail = document.getElementById('proto-rail'), r = (e) => e && e.getBoundingClientRect(); const s = r(sb), p = r(pg), l = r(rail); return { vh: innerHeight, vw: document.documentElement.clientWidth, position: sb && getComputedStyle(sb).position, bg: sb && getComputedStyle(sb).backgroundColor, sbL: s && Math.round(s.left), sbR: s && Math.round(s.right), sbW: s && Math.round(s.width), sbH: s && Math.round(s.height), pgL: Math.round(p.left), pgR: Math.round(p.right), pgW: Math.round(p.width), railW: l && Math.round(l.width), text: sb ? document.getElementById('proto-log').innerText : '' } })())`))
+  let g = await geo()
+  const alpha = Number((g.bg.match(/rgba\(.*,\s*([\d.]+)\)$/) || [])[1])
+  check('browser: sidebar is in the layout (not fixed), full height, translucent black', g.position !== 'fixed' && g.sbH === g.vh && alpha > 0 && alpha < 1 && /rgba\(0, 0, 0/.test(g.bg), JSON.stringify({ position: g.position, bg: g.bg, sbH: g.sbH, vh: g.vh }))
+  check('browser: docked right, page column ends where the sidebar begins (nothing covered)', g.sbR >= g.vw - 12 && g.pgR <= g.sbL + 1 && g.pgW + g.sbW <= g.vw + 1, JSON.stringify(g))
+  check('browser: sidebar shows the signed offer and the verified answer during signaling', /OFFER signed/.test(g.text) && /answer verified/.test(g.text))
+  await evalJs(`document.querySelector('[aria-label="dock left"]').click()`); await sleep(300); g = await geo()
+  check('browser: dock-left puts it on the left and the page starts after it', g.sbL === 0 && g.pgL >= g.sbR - 1, JSON.stringify({ sbL: g.sbL, sbR: g.sbR, pgL: g.pgL }))
+  const w0 = g.sbW
+  await evalJs(`(() => { const h = document.querySelector('#proto-sidebar > div[title="drag to resize"]'); h.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: ${w0} })); window.dispatchEvent(new PointerEvent('pointermove', { clientX: 330 })); window.dispatchEvent(new PointerEvent('pointerup')) })()`); await sleep(300); g = await geo()
+  check('browser: dragging the inner edge resizes the sidebar and the page follows', Math.abs(g.sbW - 330) <= 2 && g.pgL >= g.sbR - 1, JSON.stringify({ was: w0, now: g.sbW }))
+  await evalJs(`document.querySelector('[aria-label="hide protocol log"]').click()`); await sleep(300); g = await geo()
+  check('browser: hide collapses it to a thin rail and the page takes the space back', g.railW === 40 && g.sbW === null && g.pgW >= g.vw - 41, JSON.stringify({ railW: g.railW, pgW: g.pgW, vw: g.vw }))
   await evalJs(`document.querySelector('[aria-label="show protocol log"]').click()`); await sleep(300)
   const before = await evalJs(`document.querySelectorAll('#proto-log > div').length`)
   const r0 = JSON.parse(txt(await tool('signet_open', {}))); await goto(r0.url); await sleep(3500) // a brand-new page load / session
-  const after = JSON.parse(await evalJs(`JSON.stringify({ n: document.querySelectorAll('#proto-log > div').length, sep: /new page load/.test(document.getElementById('proto-log').innerText), old: (document.getElementById('proto-log').innerText.match(/OFFER signed by this display/g) || []).length, side: Math.round(document.getElementById('proto-overlay').getBoundingClientRect().left) === 0 })`))
-  check('browser: history survives a new page load (old entries kept, separator added, dock side remembered)', after.n > before && after.sep && after.old >= 2 && after.side, JSON.stringify({ before, ...after }))
+  const after = JSON.parse(await evalJs(`JSON.stringify({ n: document.querySelectorAll('#proto-log > div').length, sep: /new page load/.test(document.getElementById('proto-log').innerText), old: (document.getElementById('proto-log').innerText.match(/OFFER signed by this display/g) || []).length, left: Math.round(document.getElementById('proto-sidebar').getBoundingClientRect().left) === 0, w: Math.round(document.getElementById('proto-sidebar').getBoundingClientRect().width) })`))
+  check('browser: history, dock side and width survive a new page load (separator added)', after.n > before && after.sep && after.old >= 2 && after.left && Math.abs(after.w - 330) <= 2, JSON.stringify({ before, ...after }))
   await evalJs(`document.querySelector('[aria-label="dock right"]').click()`)
 
   // --- chat in the real page: type in the box, click Send; then the agent answers with signet_say

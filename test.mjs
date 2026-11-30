@@ -72,6 +72,11 @@ try {
   await github.postComment('o/r', 2, 'hello, I am a stranger'); await github.postComment('o/r', 2, github.seal({ t: 'offer', junk: 1 }, github.newRoomKey()))
   e = await rejects(connectDisplay(r.url, M, page, { timeoutMs: 2500 })); check('github: unauthorized key gets no answer', /timed out/.test(e?.message), e?.message)
   check('github: server survived junk comments', json(await tool('signet_list')).length >= 1)
+  // shutdown: SIGTERM must close any GitHub issue that is still open
+  r = await open({ transport: 'github', repo: 'o/r' }); const issueNo = [...mock.issues.keys()].pop()
+  check('github issue is open while the room is live', mock.issues.get(issueNo).state === 'open')
+  srv.kill('SIGTERM'); await new Promise((res) => srv.once('exit', res))
+  check('SIGTERM closes the open GitHub issue', mock.issues.get(issueNo).state === 'closed')
 } catch (err) { console.log('FAIL exception', err); ok = false }
 console.log(ok ? 'ALL PASSED' : 'FAILURES'); if (!ok) console.log(serverLog.split('\n').slice(-15).join('\n'))
 srv.kill(); mock.close(); process.exit(ok ? 0 : 1)

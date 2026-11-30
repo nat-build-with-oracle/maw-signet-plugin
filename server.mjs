@@ -207,6 +207,16 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { log('http error', e); send(res, 500, { error: String(e.message) }) }
 })
 
+// on Ctrl-C / kill: close every room, and with it any GitHub signaling issue, so none are left open
+let stopping = false
+async function shutdown(sig) {
+  if (stopping) return; stopping = true
+  log('shutting down on', sig)
+  await Promise.all([...rooms.values()].map(async (r) => { try { r.pc?.close() } catch {}; if (r.gh) { r.gh.stop(); await github.closeIssue(r.gh.repo, r.gh.issue) } }))
+  process.exit(0)
+}
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => shutdown(sig))
+
 setInterval(() => { for (const r of rooms.values()) if (!r.used && Date.now() > r.expires) rooms.delete(r.id) }, 30000).unref()
 
 server.listen(PORT, HOST, async () => {
